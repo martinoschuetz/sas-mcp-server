@@ -384,7 +384,9 @@ async def launch_data_selection(selection_id: str, token: str, table_name: str |
                                 accept="application/vnd.sas.data.selection.launch+json")
 
 
-async def copy_data_selection(selection_id: str, new_name: str, token: str, new_description: str = "", creation_type: str | None = None) -> dict:
+async def copy_data_selection(
+    selection_id: str, new_name: str, token: str, new_description: str = "", creation_type: str | None = None
+) -> dict:
     """Copies a specific SAS AIoT data selection."""
     async with make_client(token) as client:
         body = {"name": new_name, "description": new_description}
@@ -1071,22 +1073,27 @@ def register(
         token = await get_token(ctx)
         
         async with make_client(token) as client:
-            step_resp = await _get_json(f"/iotAnalysis/analyses/{analysis_id}/steps/{step_id}", client, accept="application/json")
-            jobs_link = next((l for l in step_resp.get("links", []) if l["rel"] == "job"), None)
+            step_resp = await _get_json(
+                f"/iotAnalysis/analyses/{analysis_id}/steps/{step_id}", client, accept="application/json"
+            )
+            jobs_link = next((link for link in step_resp.get("links", []) if link["rel"] == "job"), None)
             if not jobs_link:
                 return "No job link found for this step. It may not have run yet."
                 
             job_resp = await _get_json(jobs_link["uri"], client, accept="application/json")
-            log_link = next((l for l in job_resp.get("links", []) if l["rel"] == "log"), None)
+            log_link = next((link for link in job_resp.get("links", []) if link["rel"] == "log"), None)
             if not log_link:
-                return f"No log link found for job."
+                return "No log link found for job."
                 
             log_file = await _get_json(log_link["uri"], client, accept="application/json")
-            content_link = next((l for l in log_file.get("links", []) if l["rel"] == "content"), None)
+            content_link = next((link for link in log_file.get("links", []) if link["rel"] == "content"), None)
             if not content_link:
                 return "No content link found in the log file object."
-                
-            res = await client.get(f"{VIYA_ENDPOINT}{content_link['uri']}", headers={"Accept": "text/plain", "Authorization": f"Bearer {token}"})
+
+            res = await client.get(
+                f"{VIYA_ENDPOINT}{content_link['uri']}",
+                headers={"Accept": "text/plain", "Authorization": f"Bearer {token}"},
+            )
             res.raise_for_status()
             text = res.text
             if len(text) > 100000:
@@ -1094,7 +1101,9 @@ def register(
             return text
 
     @mcp.tool()
-    async def update_analysis_step_parameters_tool(analysis_id: str, step_id: str, parameters: dict, ctx: Context) -> dict:
+    async def update_analysis_step_parameters_tool(
+        analysis_id: str, step_id: str, parameters: dict, ctx: Context
+    ) -> dict:
         """
         Updates specific input parameters for a single step of an Analysis. 
         Pass a dictionary of parameterName: parameterValue.
@@ -1562,7 +1571,8 @@ def register(
 
     @mcp.tool()
     async def copy_data_selection_tool(selection_id: str, new_name: str,
-                                       ctx: Context, new_description: str = "", creation_type: str | None = None) -> dict:
+                                       ctx: Context, new_description: str = "",
+                                       creation_type: str | None = None) -> dict:
         """
         Copies a specific SAS Analytics for IoT data selection.
 
@@ -4945,9 +4955,12 @@ def register(
         }
 
     @mcp.tool()
-    async def create_root_emerging_issues_analysis_tool(name: str, data_selection_id: str, base_analysis_id: str, ctx: Context) -> dict:
+    async def create_root_emerging_issues_analysis_tool(
+        name: str, data_selection_id: str, base_analysis_id: str, ctx: Context
+    ) -> dict:
         """
-        Creates a new root Emerging Issues analysis by cloning a base/template analysis and replacing its Data Selection.
+        Creates a new root Emerging Issues analysis by cloning a base/template analysis and replacing its
+        Data Selection.
         This bypasses the limitation where POST /analyses with EIENTERPRISE_PRODUCT creates an Analyze Alert.
         """
         logger.info("--- TOOL USED: create_root_emerging_issues_analysis_tool (%s) ---", name)
@@ -5027,7 +5040,7 @@ def register(
         """
         import uuid
         logger.info("--- TOOL USED: analyze_emerging_issue_alert_tool (%s) ---", new_analysis_name)
-        token = await get_token(ctx)
+        await get_token(ctx)
         
         async with viya_session("analyze_emerging_issue_alert", ctx) as client:
             # 1. Copy Data Selection with EIENTERPRISE creation type
@@ -5073,9 +5086,13 @@ def register(
             ds_details["additionalAttributes"] = attrs
 
             resp_put = await client.put(
-                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{new_ds_id}", 
-                json=ds_details, 
-                headers={"If-Match": etag, "Content-Type": "application/json", "Accept": "application/vnd.sas.data.selection+json"}
+                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{new_ds_id}",
+                json=ds_details,
+                headers={
+                    "If-Match": etag,
+                    "Content-Type": "application/json",
+                    "Accept": "application/vnd.sas.data.selection+json",
+                },
             )
             resp_put.raise_for_status()
             data_selection_cache.clear()
@@ -5104,7 +5121,10 @@ def register(
             analysis_id = created_analysis["id"]
 
             return {
-                "message": "Analyze Alert successfully completed. The analysis object is created with 'SAVED' status (Analyze Alert runs cannot be executed natively).",
+                "message": (
+                    "Analyze Alert successfully completed. The analysis object is created with 'SAVED' "
+                    "status (Analyze Alert runs cannot be executed natively)."
+                ),
                 "dataSelectionId": new_ds_id,
                 "analysisId": analysis_id
             }
@@ -5118,7 +5138,10 @@ def register(
         logger.info("--- TOOL USED: get_iot_analysis_run_status_tool (%s) ---", analysis_id)
         token = await get_token(ctx)
         async with make_client(token) as client:
-            resp = await client.get(f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}", headers={"Accept": "application/vnd.sas.iot.analysis+json"})
+            resp = await client.get(
+                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}",
+                headers={"Accept": "application/vnd.sas.iot.analysis+json"},
+            )
             resp.raise_for_status()
             analysis = resp.json()
             steps = analysis.get("steps", [])
@@ -5127,34 +5150,44 @@ def register(
             
             step_id = steps[0]["id"]
             status_url = f"{VIYA_ENDPOINT}/iotAnalysis/analysisActions/status?stepId={step_id}"
-            resp_status = await client.get(status_url, headers={"Accept": "application/vnd.sas.iot.analysis.step.summary+json"})
+            resp_status = await client.get(
+                status_url, headers={"Accept": "application/vnd.sas.iot.analysis.step.summary+json"}
+            )
             if resp_status.status_code == 200:
                 return resp_status.json()
             return {"status": "UNKNOWN"}
 
 
     @mcp.tool()
-    async def combine_data_selections_tool(new_name: str, base_ds_id: str, additional_ds_ids: list[str], ctx: Context, description: str = "") -> dict:
+    async def combine_data_selections_tool(
+        new_name: str, base_ds_id: str, additional_ds_ids: list[str], ctx: Context, description: str = ""
+    ) -> dict:
         """
         Merges multiple Data Selections into a single new Data Selection by combining their filterCriteria.
-        It copies the base Data Selection and merges filter values (using logical OR/IN) for matching column names from the additional Data Selections.
+        It copies the base Data Selection and merges filter values (using logical OR/IN) for matching column
+        names from the additional Data Selections.
         """
-        import uuid
         import asyncio
+        import uuid
         logger.info("--- TOOL USED: combine_data_selections_tool (%s) ---", new_name)
-        token = await get_token(ctx)
+        await get_token(ctx)
         
         async with viya_session("combine_data_selections", ctx) as client:
             # 1. Copy the base DS
             copy_url = f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{base_ds_id}/copy"
             payload = {"name": new_name, "description": description}
-            resp_copy = await client.post(copy_url, json=payload, headers={"Accept": "application/vnd.sas.data.selection+json"})
+            resp_copy = await client.post(
+                copy_url, json=payload, headers={"Accept": "application/vnd.sas.data.selection+json"}
+            )
             resp_copy.raise_for_status()
             new_ds_id = resp_copy.json()["id"]
 
             # 2. Fetch all DS concurrently
             async def get_ds(ds_id):
-                r = await client.get(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{ds_id}", headers={"Accept": "application/vnd.sas.data.selection+json"})
+                r = await client.get(
+                    f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{ds_id}",
+                    headers={"Accept": "application/vnd.sas.data.selection+json"},
+                )
                 r.raise_for_status()
                 return r.json(), r.headers.get("ETag", "")
 
@@ -5170,7 +5203,14 @@ def register(
                 add_fc = add_ds.get("filterCriteria", {}).get("0", [])
                 for f_add in add_fc:
                     # Find matching column in group_0
-                    match = next((f for f in group_0 if f["columnName"] == f_add["columnName"] and f.get("component") == f_add.get("component")), None)
+                    match = next(
+                        (
+                            f
+                            for f in group_0
+                            if f["columnName"] == f_add["columnName"] and f.get("component") == f_add.get("component")
+                        ),
+                        None,
+                    )
                     if match:
                         # Merge values uniquely
                         combined = list(set(match.get("values", []) + f_add.get("values", [])))
@@ -5186,9 +5226,13 @@ def register(
 
             # 4. PUT updated DS
             resp_put = await client.put(
-                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{new_ds_id}", 
-                json=new_ds_details, 
-                headers={"If-Match": etag, "Content-Type": "application/json", "Accept": "application/vnd.sas.data.selection+json"}
+                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{new_ds_id}",
+                json=new_ds_details,
+                headers={
+                    "If-Match": etag,
+                    "Content-Type": "application/json",
+                    "Accept": "application/vnd.sas.data.selection+json",
+                },
             )
             resp_put.raise_for_status()
             data_selection_cache.clear()
@@ -5198,11 +5242,12 @@ def register(
     async def update_data_selection_filters_tool(data_selection_id: str, new_filters: list[dict], ctx: Context) -> dict:
         """
         A generic tool to cleanly add or modify specific filters in an existing Data Selection.
-        new_filters should be a list of dicts: [{"columnName": "...", "values": ["..."], "component": "...", "operatorCode": "IN"}]
+        new_filters should be a list of dicts:
+        [{"columnName": "...", "values": ["..."], "component": "...", "operatorCode": "IN"}]
         """
         import uuid
         logger.info("--- TOOL USED: update_data_selection_filters_tool (%s) ---", data_selection_id)
-        token = await get_token(ctx)
+        await get_token(ctx)
         async with viya_session("update_ds_filters", ctx) as client:
             resp_get = await client.get(
                 f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{data_selection_id}", 
@@ -5218,7 +5263,14 @@ def register(
             group_0 = filter_criteria["0"]
 
             for f_add in new_filters:
-                match = next((f for f in group_0 if f["columnName"] == f_add["columnName"] and f.get("component") == f_add.get("component")), None)
+                match = next(
+                    (
+                        f
+                        for f in group_0
+                        if f["columnName"] == f_add["columnName"] and f.get("component") == f_add.get("component")
+                    ),
+                    None,
+                )
                 if match:
                     match["values"] = f_add.get("values", [])
                     match["operatorCode"] = f_add.get("operatorCode", "IN")
@@ -5239,9 +5291,13 @@ def register(
             ds_details["filterCriteria"] = filter_criteria
             
             resp_put = await client.put(
-                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{data_selection_id}", 
-                json=ds_details, 
-                headers={"If-Match": etag, "Content-Type": "application/json", "Accept": "application/vnd.sas.data.selection+json"}
+                f"{VIYA_ENDPOINT}/dataSelection/dataSelections/{data_selection_id}",
+                json=ds_details,
+                headers={
+                    "If-Match": etag,
+                    "Content-Type": "application/json",
+                    "Accept": "application/vnd.sas.data.selection+json",
+                },
             )
             resp_put.raise_for_status()
             data_selection_cache.clear()
@@ -5250,7 +5306,8 @@ def register(
     @mcp.tool()
     async def get_alert_filters_tool(alert_row: dict, ctx: Context = None) -> dict:  # pyright: ignore
         """
-        Translates a specific row from an Emerging Issues alert table directly into the exact filterCriteria format needed for Data Selections.
+        Translates a specific row from an Emerging Issues alert table directly into the exact filterCriteria
+        format needed for Data Selections.
         """
         filters = []
         # Typically FQA uses PRIM_REPL_PART_CD on CLAIM, and MODEL_CD on PRODUCT.
@@ -5273,10 +5330,11 @@ def register(
     @mcp.tool()
     async def get_analysis_execution_capabilities(analysis_id: str, ctx: Context) -> dict:
         """
-        Checks an Analysis object's modelName and returns whether it can actually be executed natively via the /jobs endpoint.
+        Checks an Analysis object's modelName and returns whether it can actually be executed natively via
+        the /jobs endpoint.
         """
         logger.info("--- TOOL USED: get_analysis_execution_capabilities (%s) ---", analysis_id)
-        token = await get_token(ctx)
+        await get_token(ctx)
         async with viya_session("get_capabilities", ctx) as client:
             resp = await client.get(
                 f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}", 
@@ -5384,9 +5442,117 @@ def register(
         Executes Phase 1 of the FQA Best Practice workflow (Descriptive Triage and Spatial-Temporal Filtering).
         Automatically creates Pareto, Geographic, and Trend & Control analyses concurrently.
         """
-        pareto = run_pareto_analysis_tool(name=f"{name_prefix}_Pareto", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, by_var=by_var, report_var=report_var, data_domain=data_domain, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, max_by_var=max_by_var, num_bars=num_bars, calc_method=calc_method, exp_chart_type=exp_chart_type, exp_measurement_type=exp_measurement_type, exposure_type=exposure_type, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, tis_point_of_view=tis_point_of_view, unique_value=unique_value, usage_profile=usage_profile, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, value_var=value_var, wait_for_completion=wait_for_completion)
-        geographic = run_geographic_analysis_tool(name=f"{name_prefix}_Geographic", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, report_var=report_var, color_var=color_var, data_domain=data_domain, exposure_type=exposure_type, tis_point_of_view=tis_point_of_view, calc_method=calc_method, exp_chart_type=exp_chart_type, exp_measurement_type=exp_measurement_type, find_exp_measurement=find_exp_measurement, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, unique_value=unique_value, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, max_exp_val=max_exp_val, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, claim_submit_lag=claim_submit_lag, display_type=display_type, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, wait_for_completion=wait_for_completion)
-        trend = run_trend_analysis_tool(name=f"{name_prefix}_Trend", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, by_var=by_var, report_var=report_var, data_domain=data_domain, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, max_by_var=max_by_var, calc_method=calc_method, exp_measurement_type=exp_measurement_type, exposure_type=exposure_type, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, tis_point_of_view=tis_point_of_view, unique_value=unique_value, usage_profile=usage_profile, control_charts=control_charts, control_limits_type=control_limits_type, display_grid=display_grid, ucl=ucl, lcl=lcl, horiz_ref_value=horiz_ref_value, horiz_ref_label=horiz_ref_label, vert_ref_value=vert_ref_value, vert_ref_label=vert_ref_label, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, wait_for_completion=wait_for_completion)
+        pareto = run_pareto_analysis_tool(
+            name=f"{name_prefix}_Pareto",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            by_var=by_var,
+            report_var=report_var,
+            data_domain=data_domain,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            max_by_var=max_by_var,
+            num_bars=num_bars,
+            calc_method=calc_method,
+            exp_chart_type=exp_chart_type,
+            exp_measurement_type=exp_measurement_type,
+            exposure_type=exposure_type,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            tis_point_of_view=tis_point_of_view,
+            unique_value=unique_value,
+            usage_profile=usage_profile,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            value_var=value_var,
+            wait_for_completion=wait_for_completion,
+        )
+        geographic = run_geographic_analysis_tool(
+            name=f"{name_prefix}_Geographic",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            report_var=report_var,
+            color_var=color_var,
+            data_domain=data_domain,
+            exposure_type=exposure_type,
+            tis_point_of_view=tis_point_of_view,
+            calc_method=calc_method,
+            exp_chart_type=exp_chart_type,
+            exp_measurement_type=exp_measurement_type,
+            find_exp_measurement=find_exp_measurement,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            unique_value=unique_value,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            max_exp_val=max_exp_val,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            claim_submit_lag=claim_submit_lag,
+            display_type=display_type,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            wait_for_completion=wait_for_completion,
+        )
+        trend = run_trend_analysis_tool(
+            name=f"{name_prefix}_Trend",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            by_var=by_var,
+            report_var=report_var,
+            data_domain=data_domain,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            max_by_var=max_by_var,
+            calc_method=calc_method,
+            exp_measurement_type=exp_measurement_type,
+            exposure_type=exposure_type,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            tis_point_of_view=tis_point_of_view,
+            unique_value=unique_value,
+            usage_profile=usage_profile,
+            control_charts=control_charts,
+            control_limits_type=control_limits_type,
+            display_grid=display_grid,
+            ucl=ucl,
+            lcl=lcl,
+            horiz_ref_value=horiz_ref_value,
+            horiz_ref_label=horiz_ref_label,
+            vert_ref_value=vert_ref_value,
+            vert_ref_label=vert_ref_label,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            wait_for_completion=wait_for_completion,
+        )
 
         async with asyncio.TaskGroup() as tg:
             t1 = tg.create_task(_safe_run(pareto))
@@ -5406,7 +5572,10 @@ def register(
         ctx: Context,
         folder_id: str = None,  # pyright: ignore
         analysis_var: str = '',
-        report_var: str = 'PRODUCT.SELLING_DEALER_COUNTRY_CD,PRODUCT.CSTMR_COUNTRY_CD,CLAIM.EVENT_TYPE_CD,CLAIM.EVENT_STATUS_CD',
+        report_var: str = (
+            'PRODUCT.SELLING_DEALER_COUNTRY_CD,PRODUCT.CSTMR_COUNTRY_CD,'
+            'CLAIM.EVENT_TYPE_CD,CLAIM.EVENT_STATUS_CD'
+        ),
         data_domain: str = 'PRODUCT,CLAIM,LABOR',
         alpha_level: float = 0.05,
         max_report_level: int = 500,
@@ -5445,8 +5614,79 @@ def register(
         Executes Phase 2 of the FQA Best Practice workflow (Algorithmic Subpopulation Segmentation).
         Automatically creates Statistical Drivers and Decision Tree analyses concurrently.
         """
-        statistical = run_statistical_driver_analysis_tool(name=f"{name_prefix}_Statistical", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, report_var=report_var, data_domain=data_domain, alpha_level=alpha_level, max_report_level=max_report_level, area_of_opportunity_unit=area_of_opportunity_unit, display_grid=display_grid, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, max_exp_val=max_exp_val, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, exp_measurement_type=exp_measurement_type, exposure_type=exposure_type, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, tis_point_of_view=tis_point_of_view, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, display_type=display_type, wait_for_completion=wait_for_completion)
-        decision = run_decision_tree_analysis_tool(name=f"{name_prefix}_Decision", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, report_var=report_var, data_domain=data_domain, max_branch=max_branch, max_depth=max_depth, leaf_size=leaf_size, alpha_level=alpha_level, min_num_obs=min_num_obs, max_report_level=max_report_level, max_report_var=max_report_var, area_of_opportunity_unit=area_of_opportunity_unit, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, max_exp_val=max_exp_val, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, exp_chart_type=exp_chart_type, exp_measurement_type=exp_measurement_type, exposure_type=exposure_type, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, tis_point_of_view=tis_point_of_view, unique_value=unique_value, usage_profile=usage_profile, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, display_type=display_type, wait_for_completion=wait_for_completion)
+        statistical = run_statistical_driver_analysis_tool(
+            name=f"{name_prefix}_Statistical",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            report_var=report_var,
+            data_domain=data_domain,
+            alpha_level=alpha_level,
+            max_report_level=max_report_level,
+            area_of_opportunity_unit=area_of_opportunity_unit,
+            display_grid=display_grid,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            max_exp_val=max_exp_val,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            exp_measurement_type=exp_measurement_type,
+            exposure_type=exposure_type,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            tis_point_of_view=tis_point_of_view,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            display_type=display_type,
+            wait_for_completion=wait_for_completion,
+        )
+        decision = run_decision_tree_analysis_tool(
+            name=f"{name_prefix}_Decision",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            report_var=report_var,
+            data_domain=data_domain,
+            max_branch=max_branch,
+            max_depth=max_depth,
+            leaf_size=leaf_size,
+            alpha_level=alpha_level,
+            min_num_obs=min_num_obs,
+            max_report_level=max_report_level,
+            max_report_var=max_report_var,
+            area_of_opportunity_unit=area_of_opportunity_unit,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            max_exp_val=max_exp_val,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            exp_chart_type=exp_chart_type,
+            exp_measurement_type=exp_measurement_type,
+            exposure_type=exposure_type,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            tis_point_of_view=tis_point_of_view,
+            unique_value=unique_value,
+            usage_profile=usage_profile,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            display_type=display_type,
+            wait_for_completion=wait_for_completion,
+        )
 
         async with asyncio.TaskGroup() as tg:
             t1 = tg.create_task(_safe_run(statistical))
@@ -5551,9 +5791,143 @@ def register(
         Executes Phases 3 & 4 of the FQA Best Practice workflow (Validation, Normalization, and Predictive Forecasting).
         Automatically creates Failure Relationships, Exposure, and Reliability analyses concurrently.
         """
-        failure = run_failure_relationships_analysis_tool(name=f"{name_prefix}_Failure", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, report_var=report_var, data_domain=data_domain, rv_dim_column=rv_dim_column, threshold_slider_variable=threshold_slider_variable, xvar1=xvar1, dmdb_max_lev=dmdb_max_lev, chart_scaling_factor=chart_scaling_factor, node_tip=node_tip, node_size=node_size, bin_increment=bin_increment, rv_table_name_key=rv_table_name_key, rv_table_name_value=rv_table_name_value, rv_table_name=rv_table_name, exposure_type=exposure_type, find_first_fail_flag=find_first_fail_flag, link_tip=link_tip, link_value_variable=link_value_variable, link_width=link_width, link_width_variable=link_width_variable, max_link_number=max_link_number, max_link_width=max_link_width, max_node_number=max_node_number, min_items=min_items, nodesize_variable=nodesize_variable, min_conf_passoc=min_conf_passoc, bin_length=bin_length, onetrvruledsflag=onetrvruledsflag, pseudoliftincludeflag=pseudoliftincludeflag, sas_file=sas_file, seq_proc_threshold=seq_proc_threshold, show_immature_exposure=show_immature_exposure, threshold_slider_scale_type=threshold_slider_scale_type, assoc_table_threshold=assoc_table_threshold, trule_end_start_flag=trule_end_start_flag, uniform_link_width=uniform_link_width, rule_type=rule_type, perform_repeat_repair=perform_repeat_repair, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, max_exp_val=max_exp_val, max_inter_oc_time=max_inter_oc_time, min_conf_p=min_conf_p, min_lift=min_lift, min_cost=min_cost, no_rules_to_display=no_rules_to_display, yvar2=yvar2, yvar1=yvar1, xvar2=xvar2, rule_filter_criteria=rule_filter_criteria, tis_point_of_view=tis_point_of_view, apply_int_oc_time_incr=apply_int_oc_time_incr, apply_rule_st_criteria=apply_rule_st_criteria, min_support_type=min_support_type, rule_size=rule_size, min_support_p=min_support_p, min_support_c=min_support_c, display_type=display_type, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, wait_for_completion=wait_for_completion)
-        exposure = run_exposure_analysis_tool(name=f"{name_prefix}_Exposure", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, by_var=by_var, data_domain=data_domain, exposure_type=exposure_type, tis_point_of_view=tis_point_of_view, calc_method=calc_method, exp_chart_type=exp_chart_type, exp_measurement_type=exp_measurement_type, find_exp_measurement=find_exp_measurement, find_first_fail_flag=find_first_fail_flag, show_immature_exposure=show_immature_exposure, unique_value=unique_value, usage_profile=usage_profile, usage_type=usage_type, wrty_usage_max_mileage=wrty_usage_max_mileage, wrty_usage_max_hours=wrty_usage_max_hours, wrty_usage_max_km=wrty_usage_max_km, repair_before_sold=repair_before_sold, failures=failures, maturity_level=maturity_level, max_exp_val=max_exp_val, min_sample_size=min_sample_size, min_sample_size_type=min_sample_size_type, claim_submit_lag=claim_submit_lag, display_type=display_type, display_grid=display_grid, bin_increment=bin_increment, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, wait_for_completion=wait_for_completion)
-        reliability = run_reliability_analysis_tool(name=f"{name_prefix}_Reliability", data_selection_id=data_selection_id, ctx=ctx, folder_id=folder_id, analysis_var=analysis_var, report_var=report_var, by_var=by_var, reliab_var=reliab_var, data_domain=data_domain, exp_chart_type=exp_chart_type, projected_values_hours=projected_values_hours, confidence=confidence, bin_increment=bin_increment, display_grid=display_grid, exp_measurement_type=exp_measurement_type, exposure_type=exposure_type, find_exp_measurement=find_exp_measurement, show_immature_exposure=show_immature_exposure, seas_sale_lag=seas_sale_lag, max_by_var=max_by_var, find_first_fail_flag=find_first_fail_flag, wrty_usage_max_km=wrty_usage_max_km, user_title=user_title, user_subtitle=user_subtitle, user_footnote=user_footnote, wait_for_completion=wait_for_completion)
+        failure = run_failure_relationships_analysis_tool(
+            name=f"{name_prefix}_Failure",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            report_var=report_var,
+            data_domain=data_domain,
+            rv_dim_column=rv_dim_column,
+            threshold_slider_variable=threshold_slider_variable,
+            xvar1=xvar1,
+            dmdb_max_lev=dmdb_max_lev,
+            chart_scaling_factor=chart_scaling_factor,
+            node_tip=node_tip,
+            node_size=node_size,
+            bin_increment=bin_increment,
+            rv_table_name_key=rv_table_name_key,
+            rv_table_name_value=rv_table_name_value,
+            rv_table_name=rv_table_name,
+            exposure_type=exposure_type,
+            find_first_fail_flag=find_first_fail_flag,
+            link_tip=link_tip,
+            link_value_variable=link_value_variable,
+            link_width=link_width,
+            link_width_variable=link_width_variable,
+            max_link_number=max_link_number,
+            max_link_width=max_link_width,
+            max_node_number=max_node_number,
+            min_items=min_items,
+            nodesize_variable=nodesize_variable,
+            min_conf_passoc=min_conf_passoc,
+            bin_length=bin_length,
+            onetrvruledsflag=onetrvruledsflag,
+            pseudoliftincludeflag=pseudoliftincludeflag,
+            sas_file=sas_file,
+            seq_proc_threshold=seq_proc_threshold,
+            show_immature_exposure=show_immature_exposure,
+            threshold_slider_scale_type=threshold_slider_scale_type,
+            assoc_table_threshold=assoc_table_threshold,
+            trule_end_start_flag=trule_end_start_flag,
+            uniform_link_width=uniform_link_width,
+            rule_type=rule_type,
+            perform_repeat_repair=perform_repeat_repair,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            max_exp_val=max_exp_val,
+            max_inter_oc_time=max_inter_oc_time,
+            min_conf_p=min_conf_p,
+            min_lift=min_lift,
+            min_cost=min_cost,
+            no_rules_to_display=no_rules_to_display,
+            yvar2=yvar2,
+            yvar1=yvar1,
+            xvar2=xvar2,
+            rule_filter_criteria=rule_filter_criteria,
+            tis_point_of_view=tis_point_of_view,
+            apply_int_oc_time_incr=apply_int_oc_time_incr,
+            apply_rule_st_criteria=apply_rule_st_criteria,
+            min_support_type=min_support_type,
+            rule_size=rule_size,
+            min_support_p=min_support_p,
+            min_support_c=min_support_c,
+            display_type=display_type,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            wait_for_completion=wait_for_completion,
+        )
+        exposure = run_exposure_analysis_tool(
+            name=f"{name_prefix}_Exposure",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            by_var=by_var,
+            data_domain=data_domain,
+            exposure_type=exposure_type,
+            tis_point_of_view=tis_point_of_view,
+            calc_method=calc_method,
+            exp_chart_type=exp_chart_type,
+            exp_measurement_type=exp_measurement_type,
+            find_exp_measurement=find_exp_measurement,
+            find_first_fail_flag=find_first_fail_flag,
+            show_immature_exposure=show_immature_exposure,
+            unique_value=unique_value,
+            usage_profile=usage_profile,
+            usage_type=usage_type,
+            wrty_usage_max_mileage=wrty_usage_max_mileage,
+            wrty_usage_max_hours=wrty_usage_max_hours,
+            wrty_usage_max_km=wrty_usage_max_km,
+            repair_before_sold=repair_before_sold,
+            failures=failures,
+            maturity_level=maturity_level,
+            max_exp_val=max_exp_val,
+            min_sample_size=min_sample_size,
+            min_sample_size_type=min_sample_size_type,
+            claim_submit_lag=claim_submit_lag,
+            display_type=display_type,
+            display_grid=display_grid,
+            bin_increment=bin_increment,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            wait_for_completion=wait_for_completion,
+        )
+        reliability = run_reliability_analysis_tool(
+            name=f"{name_prefix}_Reliability",
+            data_selection_id=data_selection_id,
+            ctx=ctx,
+            folder_id=folder_id,
+            analysis_var=analysis_var,
+            report_var=report_var,
+            by_var=by_var,
+            reliab_var=reliab_var,
+            data_domain=data_domain,
+            exp_chart_type=exp_chart_type,
+            projected_values_hours=projected_values_hours,
+            confidence=confidence,
+            bin_increment=bin_increment,
+            display_grid=display_grid,
+            exp_measurement_type=exp_measurement_type,
+            exposure_type=exposure_type,
+            find_exp_measurement=find_exp_measurement,
+            show_immature_exposure=show_immature_exposure,
+            seas_sale_lag=seas_sale_lag,
+            max_by_var=max_by_var,
+            find_first_fail_flag=find_first_fail_flag,
+            wrty_usage_max_km=wrty_usage_max_km,
+            user_title=user_title,
+            user_subtitle=user_subtitle,
+            user_footnote=user_footnote,
+            wait_for_completion=wait_for_completion,
+        )
 
         async with asyncio.TaskGroup() as tg:
             t1 = tg.create_task(_safe_run(failure))
@@ -6945,5 +7319,10 @@ def register(
                 f"'{new_name}' (ID: {new_ds_id}) with {len(applied_filters)} orthogonal filter(s)."
             ),
         }
+
+    # FQA issue building (build_alert_issues_tool, save_alert_issue_registry_tool) lives in its own module.
+    from .fqa_issue_tools import register as register_issue_tools
+
+    register_issue_tools(mcp, get_token)
 
 

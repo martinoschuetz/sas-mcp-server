@@ -36,6 +36,7 @@ need approval (writeback.md).
 | 4-quadrant Common Cause vs. Special Cause screening in 1 call | `screen_common_cause_candidates_tool` (single CAS call; classifies components by rate/cost and Weibull $\beta$ + B-life `T01`–`T25`, top 10 by default) |
 | Subpopulation lift, coverage & co-linearity pruning in 1 call | `evaluate_subpopulation_lift_and_coverage_tool` (single CAS call; `COUNT(DISTINCT PRODUCT_ID)` lift, `>= 25%` alert coverage gate, cohort rate vs. 4-year 1D dilution, and pinned `distinct_levels == 1` co-linear attributes) |
 | Build + launch 1 consolidated Root-Cause Data Selection | `synthesize_root_cause_data_selection_tool` (pruned multi-domain filters + date bounds, optional `DETAIL_PRODUCT` & `PARETO_PRODUCT` UI verification nodes; write, approval) |
+| Group the alerts of all EI runs into issues: overlap with tracked issues, trend, relations, guidance | `build_alert_issues_tool` (read-only, 2 compute calls; `registry_caslib` to match with tracked issues; see [issue-building.md](issue-building.md)) |
 | list alert groups | `list_emerging_issue_runs_tool(status="Completed", sort_by="lastRunDate", limit=10)` |
 | list alerts of a single run | `list_alerts_for_run_tool(analysis_id=..., sort_by="score", sort_order="desc", limit=10)` (sorts all alerts before slicing to top 10; includes `has_more` & `next_start`) |
 | alert → FQA filter criteria | `get_alert_filters_tool` (pure translation, no side effects) |

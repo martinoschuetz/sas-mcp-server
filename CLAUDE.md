@@ -6,7 +6,7 @@ When developing in this project or acting as a SAS Viya / Analytics for IoT doma
 > **Session Continuity (`_docs/HANDOFF.md`):** Always read [`_docs/HANDOFF.md`](./_docs/HANDOFF.md) at session start and update it before ending a session so Claude Code and Google Antigravity/Gemini stay 100% synchronized.
 
 ## Core Architectural Guidelines
-- **Tool Development (`251` Tools Across Tiers `0`–`16`)**: `137` upstream core tools (`0`–`11`) + `114` solution tools (`12`–`16`), partitioned in `src/sas_mcp_server/tools/_access.py` into **`115` `READ_ONLY_TOOLS`** and **`136` `WRITE_TOOLS`** (fail-closed).
+- **Tool Development (`256` Tools Across Tiers `0`–`16`)**: `140` upstream core tools (`0`–`11`) + `116` solution tools (`12`–`16`), partitioned in `src/sas_mcp_server/tools/_access.py` into **`118` `READ_ONLY_TOOLS`** and **`138` `WRITE_TOOLS`** (fail-closed).
 - **Testing**: Run `uv run --no-sync python -m pytest -m "not integration"` and ensure `_access.py`, `tests/test_read_only.py`, and `tests/test_tier_selection.py` stay aligned when adding or removing tools.
 
 ## Agent Skills & Domain Playbooks (Extremely Important)

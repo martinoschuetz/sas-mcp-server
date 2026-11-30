@@ -1,7 +1,8 @@
 # Cross-Agent Handoff & Live State Ledger (`_docs/HANDOFF.md`)
 
-**Last Updated:** 2026-11-25 — **ALIGNED TO UPSTREAM `sas-mcp-server` `v1.22.0` (`251` TOOLS = `115` READ-ONLY + `136` WRITE ACROSS `17` TIERS `0`–`16`, `12` MCP APPS INTERACTIVE VIEWS, `1,484` UNIT TESTS PASS AT `93.23%` COVERAGE, `0` PYRIGHT/RUFF ERRORS, LIVE VIYA SMOKE VERIFIED, AND `sasram.azurecr.io/sas-mcp-server-msz` PURGED & REBUILT EXCLUSIVELY AS `:v1.22.0`).**
-**Last Active Agent Platform:** Google Gemini / Antigravity (2026-11-25)
+**Last Updated:** 2026-11-30 — **ALIGNED TO UPSTREAM `sas-mcp-server` `v1.23.0` (`256` TOOLS = `118` READ-ONLY + `138` WRITE ACROSS `17` TIERS `0`–`16`, `12` MCP APPS INTERACTIVE VIEWS, `1,608` UNIT TESTS PASS AT `93.61%` COVERAGE, `0` PYRIGHT/RUFF ERRORS, `node --test tests/test_job_view.mjs` PASS, AND `sasram.azurecr.io/sas-mcp-server-msz` PURGED & REBUILT EXCLUSIVELY AS `:v1.23.0`).**
+
+**Last Active Agent Platform:** Google Gemini / Antigravity (2026-11-30)
 **Next Agent Platform:** Claude Code **or** Google Gemini / Antigravity (interchangeable)
 
 > **Protocol for All Agents (Claude, Gemini, Cursor, Codex):**
@@ -13,19 +14,19 @@
 ## 1. Current Repository & Deployment State
 
 ### 1.1 Git, Versioning & Tool Counts
-- **Repository:** `C:\Git\sas-mcp-server` (`origin`: `https://github.com/martinoschuetz/sas-mcp-server.git`, branch `main`; `david` / `upstream-local`: `C:\Git\David\sas-mcp-server`, merged through tag **`v1.22.0`** / commit `f7889fd`).
-- **Package Version (`pyproject.toml`):** **`1.22.0`** (`sasram.azurecr.io/sas-mcp-server-msz:v1.22.0`, `251` tools: `115` read-only + `136` write).
+- **Repository:** `C:\Git\sas-mcp-server` (`origin`: `https://github.com/martinoschuetz/sas-mcp-server.git`, branch `main`; `david` / `upstream-local`: `C:\Git\David\sas-mcp-server`, merged through tag **`v1.23.0`** / commit `147ca89`).
+- **Package Version (`pyproject.toml`):** **`1.23.0`** (`sasram.azurecr.io/sas-mcp-server-msz:v1.23.0`, `256` tools: `118` read-only + `138` write).
 - **Registered Tool Surface (`src/sas_mcp_server/tools/` & `_access.py`):**
-  - **Total Registered Tools:** **`251`** across **`17` selectable tiers (`0`–`16`)**
-    - **Tiers `0`–`11` (Upstream `sassoftware/sas-mcp-server` Core `v1.22.0`):** **`137` tools** + **`9` Core Prompt Templates** (`12` total with solution prompts) + **`12` MCP Apps interactive HTML views** (`query_data`, `get_castable_data`, `get_compute_table_data`, `execute_sas_code`, `get_job_log`, `submit_batch_job`, `get_glossary_term_type`, `get_glossary_term`, `list_glossary_terms`, `import_glossary_terms`, `get_mas_module_step_signature`, `score_data`).
-    - **Tiers `12`–`16` (Solution Extensions):** **`114` tools** (`Tier 12`: IoT, FQA & Visual Forecasting; `Tier 13`: GenAI; `Tier 14`: SAS ESP; `Tier 15`: 14 Custom Analysis Framework tools; `Tier 16`: 3 Dynamic Knowledge Engine tools + `skill://{domain}` MCP resources).
-  - **Fail-Closed Access Partition (`MCP_READ_ONLY`):** **`115` `READ_ONLY_TOOLS`** and **`136` `WRITE_TOOLS`** (enforced by `tests/test_read_only.py`).
-- **Upstream `v1.21.0` & `v1.22.0` Capabilities Merged (`2026-11-25`):**
-  - **Per-Endpoint Stdio Credentials (`v1.21.0`, `credentials_store.py`, `fs_perms.py`):** Multi-deployment logins in `~/.sas-mcp-server/credentials.json` keyed by normalized `VIYA_ENDPOINT`, short names in `~/.sas-mcp-server/endpoints.json` (`--name`, `--list`, `--logout`), atomic lock-protected updates (`credentials.json.lock`), and `close_client_cache()` lifespan cleanup preserved.
-  - **Decision Scoring MCP App & Links (`v1.22.0`, `ui/views/decision-score.html`, `helpers/viya_links.py`):** Interactive scoring form & result card on `get_mas_module_step_signature` and `score_data`, optional `MCP_EMAIL_DRAFT` (`off` | `outlook` | `mail`), `open_url` on `list_decision_flows`/`get_decision_flow` and `get_mas_module_step_signature`, `publish_name`-based MAS module naming + `replace_existing` on `publish_decision_flow`, RFC 6749 HTTP Basic `client_id` fix for M365 Copilot (`MCP_OAUTH_CLIENT_SECRETS=true`), and `COMPATIBILITY.md` refreshed for LTS `2025.03` – Stable `2026.11`.
+  - **Total Registered Tools:** **`256`** across **`17` selectable tiers (`0`–`16`)**
+    - **Tiers `0`–`11` (Upstream `sassoftware/sas-mcp-server` Core `v1.23.0`):** **`140` tools** (`66` read-only + `74` write) + **`9` Core Prompt Templates** (`12` total with solution prompts) + **`12` MCP Apps interactive HTML views** (`query_data`, `get_castable_data`, `get_compute_table_data`, `execute_sas_code`, `get_job_log`, `submit_batch_job`, `get_glossary_term_type`, `get_glossary_term`, `list_glossary_terms`, `import_glossary_terms`, `get_mas_module_step_signature`, `score_data`).
+    - **Tiers `12`–`16` (Solution Extensions):** **`116` tools** (`52` read-only + `64` write: `Tier 12`: IoT, FQA including `build_alert_issues_tool` & `save_alert_issue_registry_tool`, and Visual Forecasting; `Tier 13`: GenAI; `Tier 14`: SAS ESP; `Tier 15`: 14 Custom Analysis Framework tools; `Tier 16`: 3 Dynamic Knowledge Engine tools + `skill://{domain}` MCP resources).
+  - **Fail-Closed Access Partition (`MCP_READ_ONLY`):** **`118` `READ_ONLY_TOOLS`** and **`138` `WRITE_TOOLS`** (enforced by `tests/test_read_only.py`).
+- **Upstream `v1.23.0` & Fork FQA Issue Building Merged (`2026-11-30`):**
+  - **Viya Host Guard, Token Lifetime & Compute Session Management (`v1.23.0`, `token_info.py`, `tools/compute.py`, `tools/jobs.py`, `tools/_access.py`):** Added `server_status` (registered with every `MCP_TIERS` selection), `MCP_EXPECT_HOST` / `HostGuardMiddleware`, `list_compute_sessions`, `delete_compute_session`, `submit_batch_job` `token_lifetime` + `expected_runtime_minutes` auto-renewal, `code` alias for `sas_code`, exact `filter=eq(name,"...")` compute context lookup (#79), and `get_job_status` `not_found` / `cancel_job` wording + `sas-log.html` stop-polling fix (#80).
+  - **FQA Alert Issue Building (`tools/fqa_issue_tools.py`, `helpers/fqa_issues.py`, `helpers/fqa_issue_sas.py`, `knowledge/fqa/references/issue-building.md`):** Added `build_alert_issues_tool` (read-only) and `save_alert_issue_registry_tool` (write, dry-run unless `confirm=true`) in Tier 12.
 - **Container Registry (`sasram.azurecr.io/sas-mcp-server-msz`):**
-  - All prior tags/manifests (`v1.20.1`–`v1.20.4`) purged locally and on `sasram.azurecr.io`; rebuilt and pushed exclusively as **`sasram.azurecr.io/sas-mcp-server-msz:v1.22.0`** (`linux/amd64`).
-  - **Note for SAS RAM Tool Server (`7055470e-3a8d-4a94-906e-4316919f15d7`):** Container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` (`v13`) previously referenced `:v1.20.3`; update the RAM container template tag to **`v1.22.0`** before restarting the `sas-mcp-server-msz` pod on SAS RAM.
+  - All prior tags/manifests purged locally and on `sasram.azurecr.io`; rebuilt and pushed exclusively as **`sasram.azurecr.io/sas-mcp-server-msz:v1.23.0`** (`linux/amd64`).
+  - **Note for SAS RAM Tool Server (`7055470e-3a8d-4a94-906e-4316919f15d7`):** Update container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` tag to **`v1.23.0`** before restarting the `sas-mcp-server-msz` pod on SAS RAM.
 
 ---
 
@@ -52,7 +53,7 @@ python scripts/install_agent_skills.py
 
 | Workstream | Local Path | Current State (2026-11-25) |
 | :--- | :--- | :--- |
-| **1. Core Viya MCP Server & Skills** | `C:\Git\sas-mcp-server` | **`v1.22.0`** (`251` tools = `115` read + `136` write, `12` MCP Apps views), `sasram.azurecr.io/sas-mcp-server-msz:v1.22.0`. |
+| **1. Core Viya MCP Server & Skills** | `C:\Git\sas-mcp-server` | **`v1.23.0`** (`256` tools = `118` read + `138` write, `12` MCP Apps views), `sasram.azurecr.io/sas-mcp-server-msz:v1.23.0`. |
 | **2a. Headless SAS RAM MCP Server** | `C:\Git\Manfred\ram-mcp-server` (branch `germsz`) | `63` tools on `:8135`, Keycloak `offline_access` + 30-day keepalive, `run-evals.mjs`. |
 | **2b. Production FQA Agent on RAM** | `C:\Git\Manfred\FQA` (branch `germsz`) | Champion `fqa-2h-msz` running Template **`v41`** (`3g-msz`, `fqa-agent==2.23.0`), `47` intents, `73` governed tools (`33` read + `40` write), `565` unit tests, `4.8/5.0` SME Certification. |
 | **3. AIoT Custom Analysis Factory (CAF)** | `C:\Git\martinoschuetz\AIoT\custom_analysis` | **`18` live single-folder CAFs** (`0` SAS errors): **`12` `ASSET` Anomaly CAFs** + **`6` `PRODUCT` FQA CAFs**. |
@@ -70,10 +71,15 @@ python scripts/install_agent_skills.py
    - Merged `C:\Git\David\sas-mcp-server` `v1.22.0` (`f7889fd`, recording merge parent for clean future upstream merges), fixed `list_iot_analyses` `int | None` type annotations (`pyright` `0 errors`), verified `ruff` on all 18 merged modules (`0 errors`), passed **`1,484` unit tests (`93.23%` coverage)**, and passed live SAS Viya (`https://iot.viya-azure-gpu.unx.sas.com`) smoke tests across Compute, CAS, Decisioning (`open_url`), Data Selections/Picklists, CAF, and Knowledge tools.
    - Purged all legacy `sasram.azurecr.io/sas-mcp-server-msz` tags/manifests locally and on ACR, and built + pushed **`sasram.azurecr.io/sas-mcp-server-msz:v1.22.0`**.
 
+3. **Upstream `v1.23.0` Merge + FQA Issue-Building Commit & ACR `:v1.23.0` Cutover (`2026-11-30`):**
+   - Merged `C:\Git\David\sas-mcp-server` `v1.23.0` (`147ca89`, #79/#80/#81/#82) alongside the Tier 12 FQA issue-building tools (`build_alert_issues_tool`, `save_alert_issue_registry_tool`). Reconciled `viya_utils.py` (`shutdown` parallel `gather` + `session_ids`/`forget`), `_access.py` (`256` tools = `118` read-only + `138` write), `test_read_only.py`, `test_tier_selection.py`, `CHANGELOG.md`, `README.md`, `deploy/K8S-DEPLOYMENT.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `_docs/HANDOFF.md`.
+   - Verified `1,608` unit tests pass (`4` POSIX-only skipped on Windows) at `93.61%` coverage, `pyright src` `0 errors`, `ruff` `0 errors` on all merged/new modules, and `node --test tests/test_job_view.mjs` pass.
+   - Committed as `"Aligned to mcp server v1.23.0"` tagged `v1.23.0`, pushed to `origin`, purged prior local/ACR images for `sasram.azurecr.io/sas-mcp-server-msz`, and rebuilt + pushed `:v1.23.0`.
+
 ---
 
 ## 5. Next Actionable Steps
 
-1. **Point SAS RAM Container Template to `:v1.22.0`:** Update container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` on SAS RAM (`ram-mcp-server` / `Manfred/FQA`) to `sasram.azurecr.io/sas-mcp-server-msz:v1.22.0` (since `:v1.20.1`–`:v1.20.4` were deleted from ACR) so the next `sas-mcp-server-msz` pod restart pulls `:v1.22.0`.
+1. **Point SAS RAM Container Template to `:v1.23.0`:** Update container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` on SAS RAM (`ram-mcp-server` / `Manfred/FQA`) to `sasram.azurecr.io/sas-mcp-server-msz:v1.23.0` so the next `sas-mcp-server-msz` pod restart pulls `:v1.23.0`.
 2. **Bind Local Stdio Login to Endpoint (`v1.21.0`):** Optionally run `uv run sas-mcp-login --endpoint https://iot.viya-azure-gpu.unx.sas.com --name iot` to replace the untagged legacy `Default` block in `~/.sas-mcp-server/credentials.json` with an endpoint-scoped block.
 3. **Monthly OpenAPI Refresh (`2026.11`):** Run `python scripts/download_specs.py --force` to pull SAS Viya Stable `2026.11` internal/solution specs into `docs/APIs/`.
