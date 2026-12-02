@@ -91,6 +91,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_report_outline",
         "describe_report_objects",
         "export_report",
+        "verify_report_rendering",
+        "get_report_xml",
         # Tier 4 — Batch Jobs & Async Execution
         "list_jobs",
         "get_job_status",
@@ -152,6 +154,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "screen_common_cause_candidates_tool",
         "build_alert_issues_tool",
         "evaluate_subpopulation_lift_and_coverage_tool",
+        "test_iot_step_lookups",
+        "audit_iot_folder_analyses",
         # Tier 9 — Business Glossary
         "list_glossary_term_types",
         "get_glossary_term_type",
@@ -186,6 +190,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         # GETs a report's content and rewrites the XML in memory. The report is
         # untouched; the rewritten copy is returned to the caller.
         "templatize_va_report",
+        "inspect_iot_step_output",
     }
 )
 
@@ -230,6 +235,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "apply_report_operations",
         "copy_report",
         "delete_report",
+        "put_report_xml",
         # Tier 4
         "submit_batch_job",  # runs arbitrary code
         "cancel_job",  # mutates a running job
@@ -306,6 +312,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "run_geographic_analysis_tool",
         "run_iot_analysis_and_wait_tool",
         "run_iot_analysis_tool",
+        "rerun_iot_analyses_batch",
         "run_pareto_analysis_tool",
         "run_reliability_analysis_tool",
         "run_statistical_driver_analysis_tool",
@@ -360,6 +367,8 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "update_analysis_type",
         "set_analysis_type_state",
         "delete_analysis_type",
+        "deploy_local_analysis_type_package",
+        "verify_iot_step_rendering",
     }
 )
 
@@ -396,6 +405,7 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "activate_lookup_table",
         "update_custom_function",  # new code changes every rule set that calls it
         "apply_report_operations",  # operations can remove pages/objects
+        "put_report_xml",  # PUT replaces the full report BIRD XML
         "create_report",  # on_conflict="replace" can overwrite a report
         "copy_report",  # result_name_conflict="replace" likewise
         "publish_ml_champion_model",  # re-publish replaces the destination module
@@ -431,6 +441,7 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         # every report template — and analyses already created from the type
         # start running against the replacement.
         "update_analysis_type",
+        "deploy_local_analysis_type_package",  # PUT replaces the whole package when updating
         # Withdraws a type from users. Reversible, but it changes what an
         # existing deployment offers.
         "set_analysis_type_state",
@@ -485,6 +496,9 @@ IDEMPOTENT_WRITE_TOOLS: frozenset[str] = frozenset(
         "describe_analytic_store",  # like validate_custom_function: work, no state change
         "esp_delete_project",
         "update_analysis_type",
+        "deploy_local_analysis_type_package",
+        "verify_iot_step_rendering",
+        "put_report_xml",
         "delete_analysis_type",
         "set_analysis_type_state",
     }

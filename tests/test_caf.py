@@ -73,13 +73,12 @@ GOOD_SPEC: dict[str, Any] = {
                     "data_type": "String",
                     "display_control": "DROPDOWN",
                     "order": 2,
-                    # RESOLVEONUI belongs to the lookup, not the parameter: every
-                    # one of the nine shipped uses of it sits under
-                    # LookupMetadata/Properties.
+                    # DROPDOWN cascades via #ctx.fetchPossibleValues('p_table')
+                    # without RESOLVEONUI=true (setting RESOLVEONUI=true on a
+                    # DROPDOWN wipes saved selections on step open in app.js).
                     "lookup": {
                         "type": "RESTAPI",
                         "name": "tables",
-                        "properties": {"RESOLVEONUI": "true"},
                         "rest": {
                             "uri": '/casManagement/servers/cas-shared-default/caslibs/'
                             '{{getCurrentValue $.values "p_caslib"}}/tables',
@@ -284,8 +283,11 @@ def result_of(call) -> dict[str, Any]:
 def _pin_endpoint(monkeypatch):
     """Pin VIYA_ENDPOINT so request URLs are predictable regardless of .env."""
     monkeypatch.setattr(caf_tools, "VIYA_ENDPOINT", VIYA)
+    monkeypatch.setattr(caf, "VIYA_ENDPOINT", VIYA)
+    import sas_mcp_server.helpers.report_export_helpers as report_export_helpers
     import sas_mcp_server.viya_client as viya_client
 
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", VIYA)
     monkeypatch.setattr(viya_client, "VIYA_ENDPOINT", VIYA)
 
 
@@ -548,13 +550,33 @@ def test_a_self_retriggering_cascade_is_warned_about():
     assert any("re-triggers" in w["message"] for w in warnings)
 
 
-def test_a_lookup_interpolating_a_live_value_without_resolveonui_is_warned_about():
-    """Without it the value binds once at form load, so the picker shows options
-    for the previous selection."""
-    spec = json.loads(json.dumps(GOOD_SPEC))
-    del spec["steps"][0]["parameters"][1]["lookup"]["properties"]
-    warnings = [i for i in caf.validate_spec(spec) if i["severity"] == "warning"]
-    assert any("RESOLVEONUI" in w["message"] for w in warnings)
+def test_resolveonui_forbidden_on_dropdown_and_recommended_on_stableperiod():
+    """RESOLVEONUI=true wipes saved selections on DROPDOWN/SINGLESELECT/MULTISELECT
+    in AIoT's app.js, so it is a blocking error there and only valid on
+    STABLEPERIOD / MULTIINPCHKTABLE."""
+    spec_bad = json.loads(json.dumps(GOOD_SPEC))
+    spec_bad["steps"][0]["parameters"][1]["lookup"]["properties"] = {"RESOLVEONUI": "true"}
+    errors = caf.blocking(caf.validate_spec(spec_bad))
+    assert any(e.get("rule") == "lookup_resolveonui_forbidden" for e in errors)
+
+    spec_sp = json.loads(json.dumps(GOOD_SPEC))
+    spec_sp["steps"][0]["parameters"][1]["display_control"] = "STABLEPERIOD"
+    spec_sp["steps"][0]["parameters"][1]["lookup"] = {
+        "type": "CASTABLE",
+        "name": "sp_lookup",
+        "cas_table": {
+            "library": "QASANLOUT",
+            "table": '{{getCurrentValue $.values "p_caslib"}}',
+            "key_column": "DATETIME",
+            "value_column": "VALUE",
+        },
+    }
+    warnings = [i for i in caf.validate_spec(spec_sp) if i["severity"] == "warning"]
+    assert any(w.get("rule") == "lookup_resolveonui_recommended" for w in warnings)
+
+    spec_sp["steps"][0]["parameters"][1]["lookup"]["properties"] = {"RESOLVEONUI": "true"}
+    assert caf.blocking(caf.validate_spec(spec_sp)) == []
+    assert not any(i.get("rule") == "lookup_resolveonui_recommended" for i in caf.validate_spec(spec_sp))
 
 
 def test_a_dangling_interaction_source_warns_rather_than_blocks():
@@ -906,4 +928,407 @@ async def test_read_local_analysis_type_package(tmp_path, monkeypatch):
             await client.call_tool("read_local_analysis_type_package", {"path": str(zip_path)})
         )
         assert res_disabled["status"] == "file_upload_disabled"
+
+
+# --- new CAF static validator rules -------------------------------------------
+
+
+def test_va_template_unsafe_entity_flags_amp_lt_gt_and_attr_quot():
+    """&amp;, &lt;, &gt;, and attribute &quot; break BIRD XML once AIoT decodes entities."""
+    tmpl = (
+        '<SASReport><View><Section name="vi1" label="Temp &amp; Pressure"/>'
+        '<Section name="vi2" label="A &quot;B&quot;"/></View>'
+        "<Expression>x &lt; 5 and y &gt; 1</Expression></SASReport>"
+    )
+    issues = caf.validate_va_template_xml(tmpl, "STP_1")
+    entity_errs = [i for i in issues if i.get("rule") == "va_template_unsafe_entity" and i["severity"] == "error"]
+    entities = {e["entity"] for e in entity_errs}
+    assert {"&amp;", "&lt;", "&gt;", "&quot;"} <= entities
+    assert any(i.get("rule") == "va_template_simulated_parse" and i["severity"] == "error" for i in issues)
+
+
+def test_va_template_allows_safe_apos_and_double_escaped_apos():
+    """&apos; unescapes to ' (safe in XML) and &amp;apos; unescapes to &apos; (safe)."""
+    tmpl = (
+        '<SASReport><Expression>in(${bi1},&apos;OK&apos;) and eq(${bi2},&amp;apos;V1&amp;apos;)</Expression>'
+        "<SASReportState><View/></SASReportState></SASReport>"
+    )
+    issues = caf.validate_va_template_xml(tmpl, "STP_1")
+    assert issues == []
+
+
+def test_va_template_simulated_parse_reports_line_column_and_snippet():
+    tmpl = "<SASReport>\n  <View>\n    <Section name='vi1'>\n  </View>\n</SASReport>"
+    issues = caf.validate_va_template_xml(tmpl, "STP_1")
+    parse_errs = [i for i in issues if i.get("rule") == "va_template_simulated_parse"]
+    assert len(parse_errs) == 1
+    assert parse_errs[0]["severity"] == "error"
+    assert parse_errs[0]["line"] is not None
+    assert parse_errs[0]["column"] is not None
+    assert parse_errs[0]["snippet"]
+
+
+def test_va_template_report_state_warns_on_persisted_state():
+    tmpl = (
+        '<SASReport><View><Section name="vi1" label="Page 1"/></View>'
+        '<SASReportState><View><Section name="vi1" selected="true"/></View></SASReportState></SASReport>'
+    )
+    issues = caf.validate_va_template_xml(tmpl, "STP_1")
+    assert any(i.get("rule") == "va_template_report_state" and i["severity"] == "warning" for i in issues)
+    assert caf.blocking(issues) == []
+
+
+def test_lookup_id_and_name_over_36_chars_are_blocking_errors():
+    spec = json.loads(json.dumps(GOOD_SPEC))
+    spec["steps"][0]["parameters"][1]["lookup"]["id"] = "L" * 37
+    spec["steps"][0]["parameters"][1]["lookup"]["name"] = "N" * 37
+    errors = caf.blocking(caf.validate_spec(spec))
+    rules = {e.get("rule") for e in errors}
+    assert "lookup_id_too_long" in rules
+    assert "lookup_name_too_long" in rules
+    assert any("124206" in e["message"] for e in errors)
+
+
+def test_non_contiguous_step_orders_emit_warning():
+    spec = json.loads(json.dumps(GOOD_SPEC))
+    spec["steps"].append(
+        {
+            "id": "DEMO_PROFILE_STP_3",
+            "display_name": "Step 3",
+            "order": 3,
+            "code": "%afi_caf_postprocess;",
+            "vaoutput_template": '<SASReport><View><Section name="vi1" label="S3"/></View></SASReport>',
+        }
+    )
+    warnings = [i for i in caf.validate_spec(spec) if i["severity"] == "warning"]
+    assert any(w.get("rule") == "step_order_non_contiguous" for w in warnings)
+
+
+def test_code_token_first_occurring_in_comment_emits_warning():
+    spec = json.loads(json.dumps(GOOD_SPEC))
+    spec["steps"][0]["code"] = (
+        "/* Note: ?g_cas and ?analysisID are substituted once! */\n" + spec["steps"][0]["code"]
+    )
+    warnings = [i for i in caf.validate_spec(spec) if i["severity"] == "warning"]
+    tokens = {w.get("token") for w in warnings if w.get("rule") == "code_token_in_comment"}
+    assert {"?g_cas", "?analysisID"} <= tokens
+
+
+def test_interaction_condition_with_get_current_step_emits_warning():
+    spec = json.loads(json.dumps(GOOD_SPEC))
+    spec["interactions"][0]["condition"] = "#ctx.getCurrentStep() == 'DEMO_PROFILE_STP_1'"
+    warnings = [i for i in caf.validate_spec(spec) if i["severity"] == "warning"]
+    assert any(w.get("rule") == "interaction_condition_current_step" for w in warnings)
+
+
+def test_hydrate_local_caf_folder_loads_sas_and_templates(tmp_path):
+    raw_spec = json.loads(json.dumps(GOOD_SPEC))
+    sas_code = raw_spec["steps"][0].pop("code")
+    tmpl = raw_spec["steps"][0].pop("vaoutput_template")
+    (tmp_path / "spec.json").write_text(json.dumps(raw_spec), encoding="utf-8")
+    (tmp_path / "steps").mkdir()
+    (tmp_path / "steps" / "DEMO_PROFILE_STP_1.sas").write_text(sas_code, encoding="utf-8")
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "DEMO_PROFILE_STP_1_vaoutput.template").write_text(tmpl, encoding="utf-8")
+
+    hydrated = caf.hydrate_local_caf_folder(tmp_path)
+    assert hydrated["steps"][0]["code"] == sas_code
+    assert hydrated["steps"][0]["vaoutput_template"] == tmpl
+    assert caf.blocking(caf.validate_spec(hydrated)) == []
+
+
+def test_inspect_live_output_xml_extracts_sections_prompts_and_cas_columns():
+    live_xml = (
+        '<SASReport xmlns="http://www.sas.com/sasreportmodel/bird-4.53.0">'
+        '<DataSources><DataSource name="ds1" label="DEMO_PROFILE_PROFILE_9F">'
+        '<CasResource server="cas-shared-default" library="QASANLOUT" table="DEMO_PROFILE_PROFILE_9F"/>'
+        '<BusinessItemFolder><DataItem name="bi1" xref="ASSET_ID"/>'
+        '<DataItem name="bi2" xref="SCORE"/></BusinessItemFolder>'
+        "</DataSource></DataSources>"
+        '<PromptDefinitions><Prompt name="pr1" label="Top Sensor" type="string">'
+        "<DefaultValue>TEMP_1</DefaultValue></Prompt></PromptDefinitions>"
+        '<View><Section name="vi1" label="Overview"/><Section name="vi2" label="Details"/></View>'
+        "</SASReport>"
+    )
+    info = caf.inspect_live_output_xml(live_xml)
+    assert info["xml_valid"] is True
+    assert [s["label"] for s in info["sections"]] == ["Overview", "Details"]
+    assert info["prompts"][0]["defaults"] == ["TEMP_1"]
+    assert info["data_sources"][0]["table"] == "DEMO_PROFILE_PROFILE_9F"
+    assert info["data_sources"][0]["columns"] == ["ASSET_ID", "SCORE"]
+    assert info["unresolved_tokens"] == []
+    assert info["no_value_count"] == 0
+    assert info["empty_table_attrs"] == 0
+
+    broken = caf.inspect_live_output_xml('<SASReport><Section label="Temp & Pressure" table=""/>{{.BAD}}<no value>')
+    assert broken["xml_valid"] is False
+    assert broken["xml_error"] is not None
+    assert broken["unresolved_tokens"] == ["{{.BAD}}"]
+    assert broken["no_value_count"] == 1
+    assert broken["empty_table_attrs"] == 1
+
+
+# --- new Tier 15 CAF tools ----------------------------------------------------
+
+
+async def test_deploy_local_analysis_type_package_zip_auto_update_and_create(tmp_path):
+    pkg_bytes, _ = caf.build_package(GOOD_SPEC)
+    zip_path = tmp_path / "DEMO_PROFILE.zip"
+    zip_path.write_bytes(pkg_bytes)
+
+    # 1. Existing model -> mode='auto' probes GET (200) then PUTs with If-Match
+    fake = FakeViya()
+    async with caf_client(fake) as client:
+        res_upd = result_of(
+            await client.call_tool(
+                "deploy_local_analysis_type_package",
+                {"path": str(zip_path), "mode": "auto", "activate": True},
+            )
+        )
+    assert res_upd["status"] == "ok"
+    assert res_upd["mode_used"] == "update"
+    assert res_upd["activated"] is True
+    assert any(r.method == "PUT" and r.url.path == "/iotAnalysisModels/models/DEMO_PROFILE" for r in fake.requests)
+    assert any(r.method == "PATCH" and r.url.params.get("state") == "active" for r in fake.requests)
+
+    # 2. New model -> probe returns 404 -> POSTs to /iotAnalysisModels/models
+    new_spec = json.loads(json.dumps(GOOD_SPEC))
+    new_spec["name"] = "BRAND_NEW_TYPE"
+    new_zip = tmp_path / "BRAND_NEW_TYPE.zip"
+    new_zip.write_bytes(caf.build_package(new_spec)[0])
+
+    def not_found_on_new(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/iotAnalysisModels/models/BRAND_NEW_TYPE":
+            return httpx.Response(404, json={"message": "Not found"})
+        return fake_create.handler(request)
+
+    fake_create = FakeViya()
+    transport = httpx.MockTransport(not_found_on_new)
+    import sas_mcp_server.tools._common as common
+
+    original = common.make_client
+    common.make_client = lambda _token: httpx.AsyncClient(transport=transport, base_url=VIYA)
+    try:
+        mcp = FastMCP("caf-deploy-new")
+        caf_tools.register(mcp, lambda _ctx: _async_token())
+        async with Client(mcp) as client:
+            res_create = result_of(
+                await client.call_tool("deploy_local_analysis_type_package", {"path": str(new_zip)})
+            )
+    finally:
+        common.make_client = original
+
+    assert res_create["status"] == "ok"
+    assert res_create["mode_used"] == "create"
+    assert any(r.method == "POST" and r.url.path == "/iotAnalysisModels/models" for r in fake_create.requests)
+
+
+async def _async_token() -> str:
+    return "test-token"
+
+
+async def test_deploy_local_analysis_type_package_folder_and_validation_gate(tmp_path, monkeypatch):
+    raw_spec = json.loads(json.dumps(GOOD_SPEC))
+    sas_code = raw_spec["steps"][0].pop("code")
+    tmpl = raw_spec["steps"][0].pop("vaoutput_template")
+    (tmp_path / "spec.json").write_text(json.dumps(raw_spec), encoding="utf-8")
+    (tmp_path / "steps").mkdir()
+    (tmp_path / "steps" / "DEMO_PROFILE_STP_1.sas").write_text(sas_code, encoding="utf-8")
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "DEMO_PROFILE_STP_1_vaoutput.template").write_text(tmpl, encoding="utf-8")
+
+    fake = FakeViya()
+    async with caf_client(fake) as client:
+        res_ok = result_of(
+            await client.call_tool(
+                "deploy_local_analysis_type_package",
+                {"path": str(tmp_path), "mode": "create"},
+            )
+        )
+        assert res_ok["status"] == "ok"
+        assert res_ok["mode_used"] == "create"
+
+        # Break the template with &amp; -> validation blocks upload
+        (tmp_path / "output" / "DEMO_PROFILE_STP_1_vaoutput.template").write_text(
+            '<SASReport><View><Section name="vi1" label="A &amp; B"/></View></SASReport>',
+            encoding="utf-8",
+        )
+        before_count = len(fake.requests)
+        res_blocked = result_of(
+            await client.call_tool("deploy_local_analysis_type_package", {"path": str(tmp_path)})
+        )
+        assert res_blocked["status"] == "validation_failed"
+        assert any(e.get("rule") == "va_template_unsafe_entity" for e in res_blocked["errors"])
+        assert len(fake.requests) == before_count
+
+        # Disabled env var blocks disk read
+        monkeypatch.setenv("ALLOW_LOCAL_FILE_UPLOAD", "false")
+        res_disabled = result_of(
+            await client.call_tool("deploy_local_analysis_type_package", {"path": str(tmp_path)})
+        )
+        assert res_disabled["status"] == "file_upload_disabled"
+
+
+async def test_inspect_iot_step_output_checks_xml_and_cas_schema():
+    live_xml = (
+        '<SASReport xmlns="http://www.sas.com/sasreportmodel/bird-4.53.0">'
+        '<DataSources><DataSource name="ds1" label="DEMO_TBL">'
+        '<CasResource server="cas-shared-default" library="QASANLOUT" table="DEMO_TBL"/>'
+        '<BusinessItemFolder><DataItem name="bi1" xref="asset_id"/>'
+        '<DataItem name="bi2" xref="SCORE"/></BusinessItemFolder>'
+        "</DataSource></DataSources>"
+        '<View><Section name="vi1" label="Main"/></View></SASReport>'
+    )
+    state: dict[str, Any] = {"xml": live_xml, "cols": ["ASSET_ID", "SCORE"], "table_exists": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        if method == "POST" and path == "/iotAnalysis/analyses/a-1/steps/s-1/outputs":
+            return httpx.Response(200, json={"outputValue": state["xml"]})
+        if method == "GET" and path == "/casManagement/servers/cas-shared-default/caslibs/QASANLOUT/tables/DEMO_TBL":
+            if not state["table_exists"]:
+                return httpx.Response(404, json={"message": "Table not found"})
+            return httpx.Response(200, json={"name": "DEMO_TBL", "rowCount": 42})
+        if (
+            method == "GET"
+            and path == "/casManagement/servers/cas-shared-default/caslibs/QASANLOUT/tables/DEMO_TBL/columns"
+        ):
+            return httpx.Response(200, json={"items": [{"name": c} for c in state["cols"]]})
+        return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
+
+    import sas_mcp_server.tools._common as common
+
+    original = common.make_client
+    common.make_client = lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=VIYA)
+    try:
+        mcp = FastMCP("caf-inspect")
+        caf_tools.register(mcp, lambda _ctx: _async_token())
+        async with Client(mcp) as client:
+            ok = result_of(
+                await client.call_tool("inspect_iot_step_output", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert ok["status"] == "ok"
+            assert ok["xml_valid"] is True
+            assert ok["cas_schema_ok"] is True
+            assert ok["cas_checks"][0]["row_count"] == 42
+            assert ok["cas_checks"][0]["missing_columns"] == []
+
+            # Missing column
+            state["cols"] = ["ASSET_ID"]
+            miss_col = result_of(
+                await client.call_tool("inspect_iot_step_output", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert miss_col["status"] == "issues_found"
+            assert miss_col["cas_schema_ok"] is False
+            assert miss_col["cas_checks"][0]["missing_columns"] == ["SCORE"]
+
+            # Missing table
+            state["table_exists"] = False
+            miss_tbl = result_of(
+                await client.call_tool("inspect_iot_step_output", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert miss_tbl["status"] == "issues_found"
+            assert miss_tbl["cas_checks"][0]["exists"] is False
+
+            # Malformed XML from &amp; unescaping
+            state["xml"] = '<SASReport><View><Section label="A & B"/></View></SASReport>'
+            bad_xml = result_of(
+                await client.call_tool("inspect_iot_step_output", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert bad_xml["status"] == "issues_found"
+            assert bad_xml["xml_valid"] is False
+            assert bad_xml["cas_checks"] == []
+    finally:
+        common.make_client = original
+
+
+async def test_verify_iot_step_rendering_end_to_end_and_always_cleans_up():
+    valid_xml = (
+        '<SASReport xmlns="http://www.sas.com/sasreportmodel/bird-4.53.0">'
+        '<View><Section name="vi1" label="Summary"/></View></SASReport>'
+    )
+    requests: list[tuple[str, str]] = []
+    state: dict[str, Any] = {
+        "xml": valid_xml,
+        "svg": "<svg><text>All charts healthy</text></svg>",
+        "fail_put": False,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        requests.append((method, path))
+        if method == "POST" and path == "/iotAnalysis/analyses/a-1/steps/s-1/outputs":
+            return httpx.Response(200, json={"outputValue": state["xml"]})
+        if method == "GET" and path == "/folders/folders/@myFolder":
+            return httpx.Response(200, json={"id": "my-folder-id"})
+        if method == "POST" and path == "/reports/reports":
+            return httpx.Response(201, json={"id": "tmp-rep-1"}, headers={"ETag": '"etag-tmp-1"'})
+        if method == "PUT" and path == "/reports/reports/tmp-rep-1/content":
+            assert request.headers.get("If-Match") == '"etag-tmp-1"'
+            if state["fail_put"]:
+                return httpx.Response(500, json={"message": "boom"})
+            return httpx.Response(204)
+        if method == "GET" and path == "/reports/reports/tmp-rep-1/content":
+            return httpx.Response(200, text=state["xml"])
+        if method == "POST" and path == "/reportImages/jobs":
+            return httpx.Response(
+                201,
+                json={
+                    "id": "img-job-1",
+                    "state": "completed",
+                    "links": [{"rel": "image", "href": "/reportImages/jobs/img-job-1/images/0"}],
+                },
+            )
+        if method == "GET" and path == "/reportImages/jobs/img-job-1/images/0":
+            return httpx.Response(200, text=state["svg"], headers={"Content-Type": "image/svg+xml"})
+        if method == "DELETE" and path == "/reports/reports/tmp-rep-1":
+            return httpx.Response(204)
+        return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
+
+    import sas_mcp_server.tools._common as common
+
+    original = common.make_client
+    common.make_client = lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=VIYA)
+    try:
+        mcp = FastMCP("caf-render")
+        caf_tools.register(mcp, lambda _ctx: _async_token())
+        async with Client(mcp) as client:
+            # 1. Pass
+            res_pass = result_of(
+                await client.call_tool("verify_iot_step_rendering", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert res_pass["status"] == "pass"
+            assert res_pass["temp_report_deleted"] is True
+            assert ("DELETE", "/reports/reports/tmp-rep-1") in requests
+
+            # 2. Fail with VA banner -> still deletes temp report
+            requests.clear()
+            state["svg"] = "<svg><text>Insufficient information to fulfill the request.</text></svg>"
+            res_fail = result_of(
+                await client.call_tool("verify_iot_step_rendering", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert res_fail["status"] == "fail"
+            assert res_fail["failed_sections"] == [0]
+            assert "insufficient information" in res_fail["sections"][0]["error_hits"]
+            assert ("DELETE", "/reports/reports/tmp-rep-1") in requests
+
+            # 3. Exception during PUT -> finally block STILL deletes temp report
+            requests.clear()
+            state["fail_put"] = True
+            with pytest.raises(Exception):
+                await client.call_tool("verify_iot_step_rendering", {"analysis_id": "a-1", "step_id": "s-1"})
+            assert ("DELETE", "/reports/reports/tmp-rep-1") in requests
+
+            # 4. Fail fast on malformed XML without creating any temp report
+            requests.clear()
+            state["fail_put"] = False
+            state["xml"] = '<SASReport><View><Section label="Bad & Entity"/></View></SASReport>'
+            res_bad = result_of(
+                await client.call_tool("verify_iot_step_rendering", {"analysis_id": "a-1", "step_id": "s-1"})
+            )
+            assert res_bad["status"] == "xml_invalid"
+            assert not any(m == "POST" and p == "/reports/reports" for m, p in requests)
+    finally:
+        common.make_client = original
+
 

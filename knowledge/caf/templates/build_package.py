@@ -129,7 +129,34 @@ def main() -> int:
         if pkg_on_disk["input_xml"].replace("\r\n", "\n") != full_input_xml:
             print(f"DRIFT: {zip_path} input.xml differs from hydrated spec.", file=sys.stderr)
             return 1
-        print(f"[CAF Check] OK — {zip_path.name} ({zip_path.stat().st_size} bytes) is valid and in sync.")
+        expected_pkg = caf.read_package(zip_bytes)
+        expected_templates = {
+            k: v.replace("\r\n", "\n") for k, v in expected_pkg.get("templates", {}).items()
+        }
+        on_disk_templates = {
+            k: v.replace("\r\n", "\n") for k, v in pkg_on_disk.get("templates", {}).items()
+        }
+        missing_tmpls = sorted(set(expected_templates) - set(on_disk_templates))
+        extra_tmpls = sorted(set(on_disk_templates) - set(expected_templates))
+        if missing_tmpls or extra_tmpls:
+            print(
+                f"DRIFT: {zip_path} template set differs from hydrated spec "
+                f"(missing={missing_tmpls}, extra={extra_tmpls}). Re-run build_package.py.",
+                file=sys.stderr,
+            )
+            return 1
+        for tmpl_key in sorted(expected_templates):
+            if on_disk_templates[tmpl_key] != expected_templates[tmpl_key]:
+                print(
+                    f"DRIFT: {zip_path} {tmpl_key}_vaoutput.template differs from hydrated spec. "
+                    "Re-run build_package.py.",
+                    file=sys.stderr,
+                )
+                return 1
+        print(
+            f"[CAF Check] OK — {zip_path.name} ({zip_path.stat().st_size} bytes, "
+            f"input.xml + {len(expected_templates)} template(s)) is valid and in sync."
+        )
         return 0
 
     input_dir.mkdir(parents=True, exist_ok=True)

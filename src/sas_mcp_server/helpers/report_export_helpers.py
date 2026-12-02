@@ -8,13 +8,17 @@ and execution logic, so the ``@mcp.tool`` in ``tools.py`` stays a thin wrapper
 (matching the ``helpers/`` pattern used elsewhere in the server).
 """
 
+import asyncio
+import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+from xml.etree import ElementTree as ET
 
 import httpx
 from fastmcp.utilities.types import File, Image
 
 from sas_mcp_server.config import MAX_EXPORT_INLINE_BYTES, VIYA_ENDPOINT
+from sas_mcp_server.viya_client import raise_for_viya_status
 
 
 # One registry describing every synchronous Visual Analytics report export the
@@ -202,3 +206,271 @@ async def execute_export(req: ReportExportRequest, client: httpx.AsyncClient) ->
     return File(
         data=content, format=fmt.file_ext, name=req.report_id
     ).to_resource_content(mime_type=fmt.accept)
+
+
+# --- BIRD XML & live multi-section SVG rendering verification --------------
+
+REPORT_CONTENT_XML_MEDIA_TYPE = "application/vnd.sas.report.content+xml"
+
+SVG_ERROR_PATTERNS: tuple[str, ...] = (
+    "insufficient information",
+    "cannot display",
+    "unable to",
+    "no data",
+    "could not",
+)
+
+_XML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _extract_bird_sections(xml_text: str) -> list[dict[str, Any]]:
+    """Extract ordered ``<Section>`` metadata from BIRD report XML."""
+    try:
+        root = ET.fromstring(xml_text)  # noqa: S314 - authenticated Viya response
+    except ET.ParseError:
+        return []
+    view_el = next((c for c in root if _local_tag(c.tag) == "View"), None)
+    section_iter = view_el.iter() if view_el is not None else root.iter()
+    sections: list[dict[str, Any]] = []
+    for el in section_iter:
+        if _local_tag(el.tag) == "Section":
+            sections.append(
+                {
+                    "index": len(sections),
+                    "name": el.get("name", ""),
+                    "label": el.get("label", ""),
+                }
+            )
+    return sections
+
+
+def scan_svg_for_errors(svg_text: str) -> tuple[list[str], list[str]]:
+    """Scan rendered SVG text for Visual Analytics error banner phrases."""
+    plain = _WHITESPACE_RE.sub(" ", _XML_TAG_RE.sub(" ", svg_text or "")).strip()
+    target = plain or (svg_text or "")
+    lower = target.lower()
+    hits: list[str] = []
+    snippets: list[str] = []
+    for pattern in SVG_ERROR_PATTERNS:
+        pos = lower.find(pattern)
+        if pos != -1:
+            hits.append(pattern)
+            start = max(0, pos - 30)
+            end = min(len(target), pos + len(pattern) + 50)
+            snippets.append(target[start:end].strip())
+    return hits, snippets
+
+
+def _find_image_href(job_data: dict[str, Any]) -> str | None:
+    """Locate the ``rel='image'`` link in a ``/reportImages/jobs`` payload."""
+    for link in job_data.get("links") or []:
+        if isinstance(link, dict) and link.get("rel") == "image":
+            href = link.get("href") or link.get("uri")
+            if href:
+                return str(href)
+    for image_entry in job_data.get("images") or []:
+        if not isinstance(image_entry, dict):
+            continue
+        for link in image_entry.get("links") or []:
+            if isinstance(link, dict) and link.get("rel") == "image":
+                href = link.get("href") or link.get("uri")
+                if href:
+                    return str(href)
+    return None
+
+
+def _parse_job_state(resp: httpx.Response) -> str:
+    text = (resp.text or "").strip()
+    if text.startswith("{"):
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and "state" in body:
+                return str(body["state"]).strip().lower()
+        except ValueError:
+            pass
+    return text.strip('"').lower()
+
+
+async def verify_report_rendering_helper(
+    report_id: str,
+    client: httpx.AsyncClient,
+    sections: list[int] | Literal["all"] = "all",
+    size: str = "1400x900",
+    *,
+    poll_interval_s: float = 0.5,
+    max_polls: int = 120,
+) -> dict[str, Any]:
+    """Render each requested section via ``/reportImages/jobs`` and scan SVGs for VA errors."""
+    content_resp = await client.get(
+        f"{VIYA_ENDPOINT}/reports/reports/{report_id}/content",
+        headers={"Accept": REPORT_CONTENT_XML_MEDIA_TYPE},
+    )
+    raise_for_viya_status(content_resp)
+    all_sections = _extract_bird_sections(content_resp.text)
+
+    target_indices = (
+        (list(range(len(all_sections))) if all_sections else [0])
+        if sections == "all"
+        else list(sections)
+    )
+
+    section_results: list[dict[str, Any]] = []
+    for idx in target_indices:
+        label = all_sections[idx]["label"] if 0 <= idx < len(all_sections) else f"Section {idx}"
+        job_resp = await client.post(
+            f"{VIYA_ENDPOINT}/reportImages/jobs",
+            json={
+                "reportUri": f"/reports/reports/{report_id}",
+                "layoutType": "entireSection",
+                "selectionType": "perSection",
+                "sectionIndex": idx,
+                "size": size,
+            },
+            headers={
+                "Content-Type": "application/vnd.sas.report.images.job.request+json",
+                "Accept": "application/vnd.sas.report.images.job+json, application/json",
+            },
+        )
+        raise_for_viya_status(job_resp)
+        job_data = job_resp.json()
+        job_id = job_data.get("id", "")
+        state = str(job_data.get("state", "")).strip().lower()
+
+        polls = 0
+        while state not in {"completed", "failed", "canceled", "cancelled"} and polls < max_polls:
+            if poll_interval_s > 0:
+                await asyncio.sleep(poll_interval_s)
+            state_resp = await client.get(
+                f"{VIYA_ENDPOINT}/reportImages/jobs/{job_id}/state",
+                headers={"Accept": "text/plain, application/json"},
+            )
+            raise_for_viya_status(state_resp)
+            state = _parse_job_state(state_resp)
+            polls += 1
+
+        if state != "completed":
+            section_results.append(
+                {
+                    "index": idx,
+                    "label": label,
+                    "state": state or "timeout",
+                    "svg_bytes": 0,
+                    "error_hits": [f"job_{state or 'timeout'}"],
+                    "snippets": [],
+                }
+            )
+            continue
+
+        image_href = _find_image_href(job_data)
+        if not image_href and job_id:
+            detail_resp = await client.get(
+                f"{VIYA_ENDPOINT}/reportImages/jobs/{job_id}",
+                headers={"Accept": "application/vnd.sas.report.images.job+json, application/json"},
+            )
+            raise_for_viya_status(detail_resp)
+            image_href = _find_image_href(detail_resp.json())
+
+        if not image_href:
+            section_results.append(
+                {
+                    "index": idx,
+                    "label": label,
+                    "state": "completed",
+                    "svg_bytes": 0,
+                    "error_hits": ["missing_image_link"],
+                    "snippets": [],
+                }
+            )
+            continue
+
+        image_url = image_href if image_href.startswith("http") else f"{VIYA_ENDPOINT}{image_href}"
+        svg_resp = await client.get(image_url, headers={"Accept": "image/svg+xml, */*"})
+        raise_for_viya_status(svg_resp)
+        error_hits, snippets = scan_svg_for_errors(svg_resp.text)
+        section_results.append(
+            {
+                "index": idx,
+                "label": label,
+                "state": "completed",
+                "svg_bytes": len(svg_resp.content),
+                "error_hits": error_hits,
+                "snippets": snippets,
+            }
+        )
+
+    failed_sections = [
+        s["index"] for s in section_results if s["state"] != "completed" or bool(s["error_hits"])
+    ]
+    return {
+        "report_id": report_id,
+        "status": "pass" if not failed_sections else "fail",
+        "total_sections": len(all_sections),
+        "failed_sections": failed_sections,
+        "sections": section_results,
+    }
+
+
+async def get_report_xml_helper(report_id: str, client: httpx.AsyncClient) -> dict[str, Any]:
+    """Fetch a Visual Analytics report's raw BIRD XML content."""
+    resp = await client.get(
+        f"{VIYA_ENDPOINT}/reports/reports/{report_id}/content",
+        headers={"Accept": REPORT_CONTENT_XML_MEDIA_TYPE},
+    )
+    raise_for_viya_status(resp)
+    return {
+        "report_id": report_id,
+        "etag": resp.headers.get("etag"),
+        "bytes": len(resp.content),
+        "xml": resp.text,
+        "sections": _extract_bird_sections(resp.text),
+    }
+
+
+async def put_report_xml_helper(
+    report_id: str,
+    xml_content: str,
+    client: httpx.AsyncClient,
+) -> dict[str, Any]:
+    """Validate and upload raw BIRD XML to ``/reports/reports/{report_id}/content``."""
+    try:
+        ET.fromstring(xml_content)  # noqa: S314 - caller-supplied BIRD XML
+    except ET.ParseError as exc:
+        line, col = exc.position
+        return {
+            "status": "xml_invalid",
+            "report_id": report_id,
+            "line": line,
+            "column": col,
+            "message": f"Invalid BIRD XML at line {line}, column {col}: {exc}",
+        }
+
+    meta_resp = await client.get(
+        f"{VIYA_ENDPOINT}/reports/reports/{report_id}",
+        headers={"Accept": "application/vnd.sas.report+json, application/json"},
+    )
+    raise_for_viya_status(meta_resp)
+    etag = meta_resp.headers.get("etag") or "*"
+
+    payload = xml_content.encode("utf-8")
+    put_resp = await client.put(
+        f"{VIYA_ENDPOINT}/reports/reports/{report_id}/content",
+        content=payload,
+        headers={
+            "Content-Type": REPORT_CONTENT_XML_MEDIA_TYPE,
+            "Accept": REPORT_CONTENT_XML_MEDIA_TYPE,
+            "If-Match": etag,
+        },
+    )
+    raise_for_viya_status(put_resp)
+    return {
+        "status": "ok",
+        "report_id": report_id,
+        "http_status": put_resp.status_code,
+        "etag": put_resp.headers.get("etag"),
+        "bytes": len(payload),
+    }

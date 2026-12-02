@@ -1,8 +1,8 @@
 # Cross-Agent Handoff & Live State Ledger (`_docs/HANDOFF.md`)
 
-**Last Updated:** 2026-11-30 — **ALIGNED TO UPSTREAM `sas-mcp-server` `v1.23.0` (`256` TOOLS = `118` READ-ONLY + `138` WRITE ACROSS `17` TIERS `0`–`16`, `12` MCP APPS INTERACTIVE VIEWS, `1,608` UNIT TESTS PASS AT `93.61%` COVERAGE, `0` PYRIGHT/RUFF ERRORS, `node --test tests/test_job_view.mjs` PASS, AND `sasram.azurecr.io/sas-mcp-server-msz` PURGED & REBUILT EXCLUSIVELY AS `:v1.23.0`).**
+**Last Updated:** 2026-12-02 — **UPGRADED TO `265` TOOLS (`123` READ-ONLY + `142` WRITE ACROSS `17` TIERS `0`–`16`, `12` MCP APPS INTERACTIVE VIEWS, `9` DOMAIN SKILLS INCLUDING NEW `sas-anomaly` `v1.0.0`, `sas-va` `v1.0.0`, AND `sas-caf` `v2.2.0`, `1,634` UNIT TESTS PASS AT `93.14%` COVERAGE, `0` PYRIGHT/RUFF ERRORS, LIVE-VERIFIED AGAINST `germsz/QDCC`).**
 
-**Last Active Agent Platform:** Google Gemini / Antigravity (2026-11-30)
+**Last Active Agent Platform:** Google Gemini / Antigravity (2026-12-02)
 **Next Agent Platform:** Claude Code **or** Google Gemini / Antigravity (interchangeable)
 
 > **Protocol for All Agents (Claude, Gemini, Cursor, Codex):**
@@ -17,10 +17,10 @@
 - **Repository:** `C:\Git\sas-mcp-server` (`origin`: `https://github.com/martinoschuetz/sas-mcp-server.git`, branch `main`; `david` / `upstream-local`: `C:\Git\David\sas-mcp-server`, merged through tag **`v1.23.0`** / commit `147ca89`).
 - **Package Version (`pyproject.toml`):** **`1.23.0`** (`sasram.azurecr.io/sas-mcp-server-msz:v1.23.0`, `256` tools: `118` read-only + `138` write).
 - **Registered Tool Surface (`src/sas_mcp_server/tools/` & `_access.py`):**
-  - **Total Registered Tools:** **`256`** across **`17` selectable tiers (`0`–`16`)**
-    - **Tiers `0`–`11` (Upstream `sassoftware/sas-mcp-server` Core `v1.23.0`):** **`140` tools** (`66` read-only + `74` write) + **`9` Core Prompt Templates** (`12` total with solution prompts) + **`12` MCP Apps interactive HTML views** (`query_data`, `get_castable_data`, `get_compute_table_data`, `execute_sas_code`, `get_job_log`, `submit_batch_job`, `get_glossary_term_type`, `get_glossary_term`, `list_glossary_terms`, `import_glossary_terms`, `get_mas_module_step_signature`, `score_data`).
-    - **Tiers `12`–`16` (Solution Extensions):** **`116` tools** (`52` read-only + `64` write: `Tier 12`: IoT, FQA including `build_alert_issues_tool` & `save_alert_issue_registry_tool`, and Visual Forecasting; `Tier 13`: GenAI; `Tier 14`: SAS ESP; `Tier 15`: 14 Custom Analysis Framework tools; `Tier 16`: 3 Dynamic Knowledge Engine tools + `skill://{domain}` MCP resources).
-  - **Fail-Closed Access Partition (`MCP_READ_ONLY`):** **`118` `READ_ONLY_TOOLS`** and **`138` `WRITE_TOOLS`** (enforced by `tests/test_read_only.py`).
+  - **Total Registered Tools:** **`265`** across **`17` selectable tiers (`0`–`16`)**
+    - **Tiers `0`–`11` (`sassoftware/sas-mcp-server` Core `v1.23.0` + Tier 3 VA QA Extensions):** **`143` tools** (`68` read-only + `75` write; added `verify_report_rendering`, `get_report_xml`, `put_report_xml`) + **`9` Core Prompt Templates** (`12` total with solution prompts) + **`12` MCP Apps interactive HTML views** (`query_data`, `get_castable_data`, `get_compute_table_data`, `execute_sas_code`, `get_job_log`, `submit_batch_job`, `get_glossary_term_type`, `get_glossary_term`, `list_glossary_terms`, `import_glossary_terms`, `get_mas_module_step_signature`, `score_data`).
+    - **Tiers `12`–`16` (Solution Extensions):** **`122` tools** (`55` read-only + `67` write: `Tier 12`: IoT, FQA including `build_alert_issues_tool` & `save_alert_issue_registry_tool`, AIoT CAF QA & batch orchestration [`test_iot_step_lookups`, `audit_iot_folder_analyses`, `rerun_iot_analyses_batch`, plus `errorCode 76250` backfill on `update_analysis_step_parameters_tool`], and Visual Forecasting; `Tier 13`: GenAI; `Tier 14`: SAS ESP; `Tier 15`: 17 Custom Analysis Framework tools [added `deploy_local_analysis_type_package`, `inspect_iot_step_output`, `verify_iot_step_rendering` + hardened `validate_spec()`]; `Tier 16`: 3 Dynamic Knowledge Engine tools + `skill://{domain}` MCP resources).
+  - **Fail-Closed Access Partition (`MCP_READ_ONLY`):** **`123` `READ_ONLY_TOOLS`** and **`142` `WRITE_TOOLS`** (enforced by `tests/test_read_only.py`).
 - **Upstream `v1.23.0` & Fork FQA Issue Building Merged (`2026-11-30`):**
   - **Viya Host Guard, Token Lifetime & Compute Session Management (`v1.23.0`, `token_info.py`, `tools/compute.py`, `tools/jobs.py`, `tools/_access.py`):** Added `server_status` (registered with every `MCP_TIERS` selection), `MCP_EXPECT_HOST` / `HostGuardMiddleware`, `list_compute_sessions`, `delete_compute_session`, `submit_batch_job` `token_lifetime` + `expected_runtime_minutes` auto-renewal, `code` alias for `sas_code`, exact `filter=eq(name,"...")` compute context lookup (#79), and `get_job_status` `not_found` / `cancel_job` wording + `sas-log.html` stop-polling fix (#80).
   - **FQA Alert Issue Building (`tools/fqa_issue_tools.py`, `helpers/fqa_issues.py`, `helpers/fqa_issue_sas.py`, `knowledge/fqa/references/issue-building.md`):** Added `build_alert_issues_tool` (read-only) and `save_alert_issue_registry_tool` (write, dry-run unless `confirm=true`) in Tier 12.
@@ -32,14 +32,16 @@
 
 ## 2. Installed Domain Skillsets (`knowledge/`)
 
-Link all 7 skills into `.claude/skills`, `~/.claude/skills`, `.agents/skills`, `~/.agents/skills`, and `~/.gemini/config/plugins/sas/skills` via:
+Link all 9 skills into `.claude/skills`, `~/.claude/skills`, `.agents/skills`, `~/.agents/skills`, and `~/.gemini/config/plugins/sas/skills` via:
 ```powershell
 python scripts/install_agent_skills.py
 ```
 
 | Domain | Skill ID & Version | Key Assets | Recent Highlights |
 | :--- | :--- | :--- | :--- |
-| `knowledge/caf/` | **`sas-caf` `v2.1.0`** | `SKILL.md`, `mcp_execution_rules.md`, 7 `references/*.md`, `templates/build_package.py`, `evals/evals.json` | 13 live Viya rules (`RESOLVEONUI="true"` strictly on `STABLEPERIOD`, empty `<Condition>`, `<=32`-char CRC32 `QASAnlOut` + `remACs=true`, Rule 11 BIRD `<SeriesPlot>` & `55×–207×` visual table compression). |
+| `knowledge/caf/` | **`sas-caf` `v2.2.0`** | `SKILL.md`, `mcp_execution_rules.md`, 7 `references/*.md`, `templates/build_package.py`, `evals/evals.json` | 15 live Viya rules: Rule 14 (never use `&amp;`/`&lt;`/`&gt;`/`&quot;` in `*_vaoutput.template` — prevents AIoT `POST .../outputs` entity-unescaping crash & `"Insufficient information to fulfill the request."`), Rule 15 (single-select key integrity, `errorCode 76250` backfill, stale rerun lifecycle), fixed `build_package.py --check` template drift check. |
+| `knowledge/anomaly/` | **`sas-anomaly` `v1.0.0`** | `SKILL.md`, `mcp_execution_rules.md`, 3 `references/*.md`, `templates/clean_tags_and_asset_desc.sas` | Industrial time-series anomaly playbook: 13-model taxonomy, operating-state gating, `VARSCREEN`, Operator-First UX (`PAM_ASSET_ID_DESC`, `TAG_ID_DESC`, `TOP_GLOBAL_VAR`), Step 4 `SSDO`, and `FLEET_ASSET_STATUS`/`FLEET_EPISODES_ALL` Command Center rollup. |
+| `knowledge/va/` | **`sas-va` `v1.0.0`** | `SKILL.md`, `mcp_execution_rules.md`, 2 `references/*.md` | VA API authoring vs. CAF BIRD XML hardening (`&amp;` unescaping trap / `errorCode 10759`, dynamic `Prompt` + `<Interaction>` wiring, Rule 11 guardrails, multi-section `/reportImages/jobs` SVG render verification). |
 | `knowledge/fqa/` | **`sas-fqa` `v0.6.0`** | `SKILL.md`, `mcp_execution_rules.md`, 18 `references/*.md`, `templates/fedsql/` | Added `standard-models-caf.md` (all 17 `STANDARD`/`ALERTS` contracts) and `object-lifecycle-and-api-traps.md` (11-col Launchers, `/copy` `EIENTERPRISE` rules, `@myFolder` ACLs, 423 `76003` details). |
 | `knowledge/esp/` | **`sas-esp`** | `SKILL.md`, `mcp_execution_rules.md`, 6 `references/*.md` | Confluent Kafka `opaquestring` + `disableespmetaconsumer=true`, Python EAV flattening, `dfesp_cas_adapter` `commitblocks`, ESP Studio v4 REST XML deploy. |
 | `knowledge/forecasting/` | **`sas-forecasting`** | `SKILL.md`, `mcp_execution_rules.md` | Hybrid `ATSM` + `EXTLANG` + `MP-CONNECT` forecasting, Borda `SUM_rk` vs. `SNAIVE` `FVA`, and `MinT` reconciliation. |
@@ -75,6 +77,11 @@ python scripts/install_agent_skills.py
    - Merged `C:\Git\David\sas-mcp-server` `v1.23.0` (`147ca89`, #79/#80/#81/#82) alongside the Tier 12 FQA issue-building tools (`build_alert_issues_tool`, `save_alert_issue_registry_tool`). Reconciled `viya_utils.py` (`shutdown` parallel `gather` + `session_ids`/`forget`), `_access.py` (`256` tools = `118` read-only + `138` write), `test_read_only.py`, `test_tier_selection.py`, `CHANGELOG.md`, `README.md`, `deploy/K8S-DEPLOYMENT.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `_docs/HANDOFF.md`.
    - Verified `1,608` unit tests pass (`4` POSIX-only skipped on Windows) at `93.61%` coverage, `pyright src` `0 errors`, `ruff` `0 errors` on all merged/new modules, and `node --test tests/test_job_view.mjs` pass.
    - Committed as `"Aligned to mcp server v1.23.0"` tagged `v1.23.0`, pushed to `origin`, purged prior local/ACR images for `sasram.azurecr.io/sas-mcp-server-msz`, and rebuilt + pushed `:v1.23.0`.
+
+4. **CAF/AIoT/VA QA Tooling, Static Validator Hardening & New `sas-anomaly` / `sas-va` Skills (`2026-12-02`):**
+   - Added 9 new MCP tools (`deploy_local_analysis_type_package`, `inspect_iot_step_output`, `verify_iot_step_rendering`, `test_iot_step_lookups`, `audit_iot_folder_analyses`, `rerun_iot_analyses_batch`, `verify_report_rendering`, `get_report_xml`, `put_report_xml`) bringing the surface to **`265` tools (`123` read-only + `142` write)**.
+   - Hardened `caf_helpers.validate_spec()` to block AIoT-unsafe XML entities (`&amp;`/`&lt;`/`&gt;`/`&quot;`) via simulated post-AIoT `ET.fromstring`, forbid `RESOLVEONUI=true` on non-`STABLEPERIOD`/`MULTIINPCHKTABLE` controls, enforce lookup ID/name `<= 36`, and upgraded `update_analysis_step_parameters_tool` with `errorCode 76250` required-parameter backfill + `strict_single_select`.
+   - Added `knowledge/anomaly/` (`sas-anomaly v1.0.0`), `knowledge/va/` (`sas-va v1.0.0`), upgraded `knowledge/caf/` (`sas-caf v2.2.0` + `build_package.py --check` template drift check), linked via `install_agent_skills.py`, passed **`1,634` unit tests (`93.14%` coverage, `0` ruff/pyright errors)**, and live-verified against `germsz/QDCC` (`42/42` analyses, `0` stale, `0` failed, `0` XML errors, `QC_Fleet_Anomaly_Command_Center` 3/3 pages pass).
 
 ---
 

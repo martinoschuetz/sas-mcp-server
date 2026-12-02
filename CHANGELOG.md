@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased] - 2026-12-02
+
+### Added
+- **Tier 15 — Local CAF Deployment & Live Output Verification (`tools/caf.py`, `helpers/caf_helpers.py`):**
+  - **`deploy_local_analysis_type_package`** (write, idempotent): deploys a local `.zip` or CAF source folder (`spec.json` + `steps/*.sas` + `output/*_vaoutput.template`) directly from disk via `POST` or `PUT` (`If-Match` ETag) with optional `activate=true` and full static pre-validation (no 500 KB JSON spec in LLM context).
+  - **`inspect_iot_step_output`** (read-only): invokes AIoT's browser output endpoint (`POST /iotAnalysis/analyses/{id}/steps/{stepId}/outputs`), parses live `outputValue` BIRD XML (`ET.fromstring`), flags unresolved `{{...}}` / `<no value>` / empty `table=""`, and verifies referenced `CasResource` tables and `xref` columns in CAS.
+  - **`verify_iot_step_rendering`** (write, idempotent): uploads live `POST .../outputs` XML to a transient Visual Analytics report, renders all `<Section>`s via `/reportImages/jobs`, scans every SVG for VA error banners, and cleans up the transient report in `finally:`.
+- **Tier 12 — AIoT Lookup Simulation, Folder Health Audit & Wave-Parallel Rerun (`tools/iot.py`, `helpers/iot_caf_qa_helpers.py`):**
+  - **`test_iot_step_lookups`** (read-only): simulates AIoT's browser `POST .../inputs/{param}/possibleValues` cascade, verifies key retention on `SINGLESELECT`/`DROPDOWN`/`MULTISELECT`, flags comma-separated values stored in single-select controls, and checks `STABLEPERIOD` CAS columns.
+  - **`audit_iot_folder_analyses`** (read-only): concurrently audits every `iotAnalysis` in a folder for staleness (`analysis.modifiedTimeStamp < model.modifiedTimeStamp`), non-`COMPLETED` steps, missing `required="true"` parameters (`errorCode 76250`), live `POST .../outputs` XML validity, and optional lookup health.
+  - **`rerun_iot_analyses_batch`** (write): reruns selected or stale analyses in bounded async waves (`asyncio.Semaphore`), executing Steps `start_step..N` in strict model step order (`Accept: application/json`), polling `/jobExecution/jobs/{id}/state`, scanning SAS logs for `ERROR:`, and verifying output XMLs.
+- **Tier 3 — Multi-Section VA Render Verification & BIRD XML Access (`tools/reports.py`, `helpers/report_export_helpers.py`):**
+  - **`verify_report_rendering`** (read-only): renders every section of a saved VA report via `/reportImages/jobs` and scans every SVG for VA error banners (`Insufficient information`, `Cannot display`, `Unable to`, `No data`, `Could not`).
+  - **`get_report_xml`** (read-only) and **`put_report_xml`** (write, idempotent): fetch raw BIRD XML with ETag and upload XML-validated BIRD content with `If-Match`.
+- **Two New Agent Skills & `sas-caf v2.2.0` (`knowledge/`, `scripts/install_agent_skills.py`):**
+  - **`sas-anomaly` (`v1.0.0`, `knowledge/anomaly/`):** Industrial time-series anomaly detection playbook (13-model taxonomy, operating-state gating, `VARSCREEN`, Operator-First human-readable UX contract, `FLEET_ASSET_STATUS`/`FLEET_EPISODES_ALL` Fleet Command Center rollup, Step 4 `SSDO` feedback, and reusable SAS label macros).
+  - **`sas-va` (`v1.0.0`, `knowledge/va/`):** Visual Analytics API authoring vs. CAF BIRD XML hardening playbook (AIoT `&amp;`/`&lt;`/`&gt;`/`&quot;` unescaping trap, dynamic `Prompt` + `<Interaction>` wiring, Rule 11 guardrails, and SVG render verification).
+  - **`sas-caf` (`v2.2.0`, `knowledge/caf/`):** Added Rules 14–15 (no `&amp;`/`&lt;`/`&gt;`/`&quot;` in `*_vaoutput.template`, single-select key integrity, `errorCode 76250` backfill, post-update stale rerun lifecycle), updated tool routing, and fixed `templates/build_package.py --check` to compare `*_vaoutput.template` inside `.zip` as well as `input.xml`.
+
+### Changed
+- **CAF Static Validator (`caf_helpers.validate_spec()`):** Added blocking checks for AIoT-unsafe XML entities (`&amp;`/`&lt;`/`&gt;`/`&quot;`) and simulated post-AIoT `ET.fromstring` parse errors on `*_vaoutput.template`, lookup ID/name `<= 36` chars (`errorCode 124206`), flipped `_validate_lookup()` to **forbid** `RESOLVEONUI=true` on non-`STABLEPERIOD`/`MULTIINPCHKTABLE` controls, and added warnings for non-empty `<SASReportState>`, non-contiguous step `order`, `?token` first-occurrence in SAS comments, and `#ctx.getCurrentStep()` in interaction `<Condition>`.
+- **`update_analysis_step_parameters_tool` (`tools/iot.py`):** Added `backfill_required_defaults=True` (auto-recovers from `HTTP 400 errorCode 76250` by injecting model `ui+xml` defaults for newly required parameters) and `strict_single_select=True` (rejects comma-separated values on `SINGLESELECT`/`DROPDOWN` controls).
+- **Tool Surface:** Now **265 tools across 17 tiers (`0`–`16`: 143 in `0`–`11` + 122 in `12`–`16`)**, partitioned into **123 `READ_ONLY_TOOLS`** and **142 `WRITE_TOOLS`**, with **9 domain skills** and **1,634 unit tests (`93.14%` coverage)**.
+
 ## [1.23.0] - 2026-11-25
 
 ### Added

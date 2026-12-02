@@ -80,3 +80,20 @@ Live testing on `45,779` 5-minute intervals (`640k–778k` transposed sensor/SHA
    - Do **not** drive 1-row-per-timestamp score charts, sliders, and asset prompts off a $p\times$ transposed sensor table (`640k` rows), and remove unused `<DataDefinition>` queries left over from deleted plots inside `synchronized` containers.
    - Avoid plotting `45,780` `<ScatterPlot>` `<circle>` elements or `display="ALL"` markers on dense curves (generates `~4.3 MB` / `92k`-line SVGs that stall browser rendering).
    - Never rely on raw `Alt+Ctrl+B` copy-paste without stripping `<SASReportState>` and checking both `<Weight>` counts (`mt3`, `mt4`, `mt5`) and `nextUniqueNameIndex`.
+
+---
+
+## 5. Rule 14 — Forbidden XML Entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`) & Live Render QA (`[VERIFIED]`)
+
+**Never use `&amp;`, `&lt;`, `&gt;`, or `&quot;` in `*_vaoutput.template` labels, titles, descriptions, or XML attributes.**
+
+- **Why:** During `POST /iotAnalysis/analyses/{id}/steps/{stepId}/outputs`, AIoT's Go backend entity-decodes `outputValue` after Go template substitution, turning valid template markup like `label="Alert Triage &amp; Diagnosis"` into malformed raw `label="Alert Triage & Diagnosis"`.
+- **Exact Failure Signature:**
+  1. `POST .../outputs` returns **`HTTP 200`** containing unescaped `&` / `<` / `>` / `"`.
+  2. Parsing `outputValue` raises `ET.ParseError` and `PUT /reports/reports/{id}/content` fails with **`HTTP 400 errorCode 10759`**.
+  3. The AIoT Visual Analytics viewer shows **`"Insufficient information to fulfill the request."`** with console parse errors and **`0` `/reportData/` requests**.
+- **Safe Replacements:** Write plain text (`and`, `lt`, `gt`, omit quotes). Only `&apos;` inside `<Expression>` unescapes safely to `'`.
+- **Mandatory Live Verification Pipeline:**
+  1. Static gate: `validate_analysis_type_spec` (enforces `va_template_unsafe_entity` and `va_template_simulated_parse`) + `python build_package.py --check` (verifies both `input.xml` and every `*_vaoutput.template` inside `<FOLDER>.zip`).
+  2. Live XML & CAS check: `inspect_iot_step_output(analysis_id, step_id, check_cas_schema=True)`.
+  3. All-section visual check: `verify_iot_step_rendering(analysis_id, step_id)` (renders every `<Section>` via `/reportImages/jobs`, scans SVGs for VA error banners, and deletes the temporary report). See `sas-va` (`references/bird_xml_hardening.md`) for full BIRD XML hardening details.

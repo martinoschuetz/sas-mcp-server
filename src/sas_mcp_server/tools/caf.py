@@ -19,14 +19,18 @@ specifically to keep a model off the two hardest paths:
   Analytics into a step template, instead of generating BIRD XML blind.
 """
 
+import os
+import uuid
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from pydantic import BeforeValidator, Field
 
 from ..config import MAX_UPLOAD_BYTES, VIYA_ENDPOINT
 from ..helpers import caf_helpers as caf
+from ..helpers import report_export_helpers
 from ..helpers.caf_registry import (
     COLLECTION_ACCEPT,
     LOOKUPS_PATH,
@@ -38,7 +42,7 @@ from ..helpers.caf_registry import (
     REPORT_CONTENT_XML_ACCEPT,
     ZIP_MEDIA_TYPE,
 )
-from ..viya_client import delete_resource, get_json, get_paged_items, raise_for_viya_status
+from ..viya_client import delete_resource, get_json, get_paged_items, logger, raise_for_viya_status
 from ._common import coerce_json_dict, make_session_helpers
 
 JsonDict = Annotated[dict[str, Any], BeforeValidator(coerce_json_dict)]
@@ -265,7 +269,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 if not templates:
                     return {
                         "status": "error",
-                        "message": f"Template for step '{step_id}' not found. Available: {sorted(all_templates.keys())}",
+                        "message": (
+                            f"Template for step '{step_id}' not found. "
+                            f"Available: {sorted(all_templates.keys())}"
+                        ),
                     }
             result["input_xml"] = package["input_xml"]
             result["templates"] = templates
@@ -592,3 +599,398 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         async with viya_session("delete_analysis_type", ctx) as client:
             await delete_resource(MODEL_PATH.format(name=name), client)
             return {"status": "deleted", "name": name}
+
+    @mcp.tool()
+    async def deploy_local_analysis_type_package(
+        path: Annotated[
+            str,
+            Field(description="Absolute path to a local CAF .zip file or CAF directory containing spec.json."),
+        ],
+        ctx: Context,
+        name: Annotated[
+            str | None,
+            Field(default=None, description="Target analysis type name; defaults to spec.name."),
+        ] = None,
+        mode: Annotated[
+            Literal["auto", "create", "update"],
+            Field(
+                default="auto",
+                description="'auto' probes GET /iotAnalysisModels/models/{name} (PUT if 200, POST if 404); "
+                "'create' forces POST; 'update' forces PUT.",
+            ),
+        ] = "auto",
+        activate: Annotated[
+            bool,
+            Field(default=False, description="If true, PATCH ?state=active immediately after upload."),
+        ] = False,
+        skip_validation: Annotated[
+            bool,
+            Field(default=False, description="Upload even if validation reports errors."),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Validates and deploys a local CAF .zip package or CAF source folder directly from disk.
+
+        Accepts either a built ``.zip`` archive or a canonical CAF source directory
+        (``spec.json`` + ``steps/*.sas`` + ``output/*_vaoutput.template``), runs
+        ``validate_spec()`` (including BIRD XML entity and simulated-parse checks),
+        and uploads via ``POST`` (create) or ``PUT`` with ``If-Match`` (update).
+
+        Args:
+            path: Absolute path to a ``.zip`` file or CAF source directory.
+            name: Optional target analysis type name (must agree with ``spec.name`` if given).
+            mode: Deployment mode — ``"auto"`` (default), ``"create"``, or ``"update"``.
+            activate: Activate the model via ``PATCH ?state=active`` after upload.
+            skip_validation: Upload despite blocking validation errors.
+        """
+        if os.getenv("ALLOW_LOCAL_FILE_UPLOAD", "true").lower() in ("false", "0", "no", "off"):
+            return {
+                "status": "file_upload_disabled",
+                "message": "Reading local files is disabled by ALLOW_LOCAL_FILE_UPLOAD=false.",
+            }
+
+        file_path = Path(path)
+        if not file_path.exists():
+            return {"status": "error", "message": f"Path not found: {path}"}
+
+        if file_path.is_dir():
+            try:
+                spec = caf.hydrate_local_caf_folder(file_path)
+            except (FileNotFoundError, ValueError) as exc:
+                return {"status": "error", "message": str(exc)}
+            data, manifest = caf.build_package(spec)
+            if len(data) > MAX_UPLOAD_BYTES:
+                return {
+                    "status": "file_too_large",
+                    "message": (
+                        f"Built package size ({len(data)} bytes) exceeds MAX_UPLOAD_BYTES "
+                        f"({MAX_UPLOAD_BYTES} bytes)."
+                    ),
+                }
+        else:
+            file_size = file_path.stat().st_size
+            if file_size > MAX_UPLOAD_BYTES:
+                return {
+                    "status": "file_too_large",
+                    "message": (
+                        f"Package size ({file_size} bytes) exceeds MAX_UPLOAD_BYTES ({MAX_UPLOAD_BYTES} bytes)."
+                    ),
+                }
+            data = file_path.read_bytes()
+            try:
+                package = caf.read_package(data)
+            except ValueError as exc:
+                return {"status": "error", "message": str(exc)}
+            spec = package["spec"]
+            for step in spec.get("steps", []):
+                tmpl_key = caf.template_filename(str(step.get("id", "")))[: -len(caf.TEMPLATE_SUFFIX)]
+                if tmpl_key in package["templates"]:
+                    step["vaoutput_template"] = package["templates"][tmpl_key]
+            manifest = {
+                "folder": package["folder"],
+                "templates": {k: f"{len(v)} chars" for k, v in package["templates"].items()},
+            }
+
+        spec_name = str(spec.get("name", ""))
+        if name and spec_name and name != spec_name:
+            return {
+                "status": "name_mismatch",
+                "message": (
+                    f"spec.name is '{spec_name}' but target name is '{name}'. "
+                    "The package folder and service path must agree."
+                ),
+            }
+        target_name = name or spec_name
+
+        issues = caf.validate_spec(spec)
+        errors = caf.blocking(issues)
+        warnings = [i for i in issues if i.get("severity") == "warning"]
+        if errors and not skip_validation:
+            return {
+                "status": "validation_failed",
+                "name": target_name,
+                "errors": errors,
+                "warnings": warnings,
+                "message": "Nothing was uploaded. Fix these, or pass skip_validation=true.",
+            }
+
+        async with viya_session("deploy_local_analysis_type_package", ctx) as client:
+            if mode == "create":
+                method, url, mode_used = "POST", MODELS_PATH, "create"
+            elif mode == "update":
+                method, url, mode_used = "PUT", MODEL_PATH.format(name=target_name), "update"
+            else:
+                probe = await client.get(
+                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=target_name)}",
+                    headers={"Accept": MODEL_ACCEPT},
+                )
+                if probe.status_code == 200:
+                    method, url, mode_used = "PUT", MODEL_PATH.format(name=target_name), "update"
+                elif probe.status_code == 404:
+                    method, url, mode_used = "POST", MODELS_PATH, "create"
+                else:
+                    raise_for_viya_status(probe)
+                    method, url, mode_used = "POST", MODELS_PATH, "create"
+
+            result = await caf.upload_package(client, url, data, f"{target_name}.zip", method=method)
+            if result.get("status") != "ok":
+                return {
+                    **result,
+                    "name": target_name,
+                    "mode_used": mode_used,
+                    "warnings": warnings,
+                    "bytes": len(data),
+                }
+
+            activated = False
+            if activate:
+                patch_resp = await client.patch(
+                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=target_name)}",
+                    params={"state": "active"},
+                    headers={"Accept": MODEL_ACCEPT},
+                )
+                raise_for_viya_status(patch_resp)
+                activated = True
+
+        body = result.get("response")
+        modified_ts = body.get("modifiedTimeStamp") if isinstance(body, dict) else None
+        return {
+            "status": "ok",
+            "name": target_name,
+            "mode_used": mode_used,
+            "http_status": result.get("http_status"),
+            "encoding": result.get("encoding"),
+            "etag": result.get("etag"),
+            "modified_timestamp": modified_ts,
+            "activated": activated,
+            "package": manifest,
+            "warnings": warnings,
+            "bytes": len(data),
+        }
+
+    @mcp.tool()
+    async def inspect_iot_step_output(
+        analysis_id: Annotated[str, Field(description="AIoT analysis instance ID.")],
+        step_id: Annotated[str, Field(description="Step ID whose live VA output to inspect.")],
+        ctx: Context,
+        check_cas_schema: Annotated[
+            bool,
+            Field(
+                default=True,
+                description="Verify each <CasResource> table exists in CAS and contains every referenced xref column.",
+            ),
+        ] = True,
+    ) -> dict[str, Any]:
+        """Inspects an AIoT step's live ``POST .../outputs`` BIRD XML without mutating Viya.
+
+        Calls the exact browser endpoint (``POST /iotAnalysis/analyses/{analysis_id}/steps/{step_id}/outputs``),
+        validates that the rendered ``outputValue`` parses as XML (catching AIoT entity-unescaping
+        corruption), scans for unresolved ``{{...}}`` tokens, ``<no value>``, and empty ``table=""`` slots,
+        and optionally checks each referenced CAS table and ``xref`` column via ``/casManagement``.
+
+        Args:
+            analysis_id: AIoT analysis instance ID.
+            step_id: Step ID to inspect.
+            check_cas_schema: When true (default), verify CAS tables, row counts, and referenced columns.
+        """
+        async with viya_session("inspect_iot_step_output", ctx) as client:
+            resp = await client.post(
+                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}/steps/{step_id}/outputs",
+                json={},
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+            )
+            raise_for_viya_status(resp)
+            payload = resp.json()
+            xml_text = str(payload.get("outputValue") or "")
+            inspection = caf.inspect_live_output_xml(xml_text)
+
+            cas_checks: list[dict[str, Any]] = []
+            cas_schema_ok: bool | None = None
+            if check_cas_schema and inspection["xml_valid"]:
+                for ds in inspection["data_sources"]:
+                    server = ds.get("server") or "cas-shared-default"
+                    library = ds.get("library") or ""
+                    table = ds.get("table") or ""
+                    if not library or not table:
+                        cas_checks.append(
+                            {
+                                "data_source": ds["name"],
+                                "server": server,
+                                "library": library,
+                                "table": table,
+                                "exists": False,
+                                "row_count": 0,
+                                "missing_columns": list(ds["columns"]),
+                            }
+                        )
+                        continue
+                    tbl_resp = await client.get(
+                        f"{VIYA_ENDPOINT}/casManagement/servers/{server}/caslibs/{library}/tables/{table}",
+                        headers={"Accept": "application/json"},
+                    )
+                    if tbl_resp.status_code == 404:
+                        cas_checks.append(
+                            {
+                                "data_source": ds["name"],
+                                "server": server,
+                                "library": library,
+                                "table": table,
+                                "exists": False,
+                                "row_count": 0,
+                                "missing_columns": list(ds["columns"]),
+                            }
+                        )
+                        continue
+                    raise_for_viya_status(tbl_resp)
+                    tbl_data = tbl_resp.json()
+                    row_count = tbl_data.get("rowCount", tbl_data.get("rows", 0))
+                    cols_resp = await client.get(
+                        f"{VIYA_ENDPOINT}/casManagement/servers/{server}/caslibs/{library}/tables/{table}/columns",
+                        params={"limit": 500},
+                        headers={"Accept": "application/json"},
+                    )
+                    raise_for_viya_status(cols_resp)
+                    cols_items = cols_resp.json().get("items", [])
+                    available_cols = {str(c.get("name", "")).upper() for c in cols_items}
+                    missing = [c for c in ds["columns"] if c.upper() not in available_cols]
+                    cas_checks.append(
+                        {
+                            "data_source": ds["name"],
+                            "server": server,
+                            "library": library,
+                            "table": table,
+                            "exists": True,
+                            "row_count": row_count,
+                            "column_count": len(available_cols),
+                            "missing_columns": missing,
+                        }
+                    )
+                cas_schema_ok = all(c["exists"] and not c["missing_columns"] for c in cas_checks)
+
+        healthy = (
+            inspection["xml_valid"]
+            and not inspection["unresolved_tokens"]
+            and inspection["no_value_count"] == 0
+            and inspection["empty_table_attrs"] == 0
+            and cas_schema_ok is not False
+        )
+        return {
+            "status": "ok" if healthy else "issues_found",
+            "analysis_id": analysis_id,
+            "step_id": step_id,
+            **inspection,
+            "cas_checks": cas_checks,
+            "cas_schema_ok": cas_schema_ok,
+        }
+
+    @mcp.tool()
+    async def verify_iot_step_rendering(
+        analysis_id: Annotated[str, Field(description="AIoT analysis instance ID.")],
+        step_id: Annotated[str, Field(description="Step ID whose live VA output to render-test.")],
+        ctx: Context,
+        parent_folder_uri: Annotated[
+            str | None,
+            Field(
+                default=None,
+                description="Target folder URI for the transient VA report; defaults to caller's @myFolder.",
+            ),
+        ] = None,
+        size: Annotated[
+            str,
+            Field(default="1400x900", description="Render size passed to /reportImages/jobs."),
+        ] = "1400x900",
+    ) -> dict[str, Any]:
+        """End-to-end live Visual Analytics rendering test for an AIoT step's output.
+
+        Fetches the live ``outputValue`` via ``POST .../outputs``, fails fast if the XML
+        is malformed, creates a transient VA report in *parent_folder_uri* (or ``@myFolder``),
+        uploads the raw XML, renders every ``<Section>`` via ``/reportImages/jobs`` to scan for
+        VA error banners, and always deletes the temporary report in a ``finally`` block.
+
+        Args:
+            analysis_id: AIoT analysis instance ID.
+            step_id: Step ID to render-test.
+            parent_folder_uri: Optional folder URI for the transient report.
+            size: Image render size (default ``"1400x900"``).
+        """
+        async with viya_session("verify_iot_step_rendering", ctx) as client:
+            out_resp = await client.post(
+                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}/steps/{step_id}/outputs",
+                json={},
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+            )
+            raise_for_viya_status(out_resp)
+            xml_text = str(out_resp.json().get("outputValue") or "")
+            inspection = caf.inspect_live_output_xml(xml_text)
+            if not inspection["xml_valid"]:
+                return {
+                    "status": "xml_invalid",
+                    "analysis_id": analysis_id,
+                    "step_id": step_id,
+                    "xml_error": inspection["xml_error"],
+                    "line": inspection.get("line"),
+                    "column": inspection.get("column"),
+                    "snippet": inspection.get("snippet"),
+                }
+
+            folder_uri = parent_folder_uri
+            if not folder_uri:
+                folder_resp = await client.get(
+                    f"{VIYA_ENDPOINT}/folders/folders/@myFolder",
+                    headers={"Accept": "application/json"},
+                )
+                raise_for_viya_status(folder_resp)
+                folder_uri = f"/folders/folders/{folder_resp.json()['id']}"
+
+            create_resp = await client.post(
+                f"{VIYA_ENDPOINT}/reports/reports",
+                params={"parentFolderUri": folder_uri},
+                json={
+                    "name": f"_tmp_caf_verify_{step_id}_{uuid.uuid4().hex[:8]}",
+                    "description": "Transient CAF step render verification report",
+                },
+                headers={
+                    "Content-Type": "application/vnd.sas.report+json",
+                    "Accept": "application/vnd.sas.report+json, application/json",
+                },
+            )
+            raise_for_viya_status(create_resp)
+            temp_report_id = create_resp.json()["id"]
+            etag = create_resp.headers.get("etag")
+            temp_deleted = False
+
+            try:
+                if not etag:
+                    meta_resp = await client.get(
+                        f"{VIYA_ENDPOINT}/reports/reports/{temp_report_id}",
+                        headers={"Accept": "application/vnd.sas.report+json, application/json"},
+                    )
+                    raise_for_viya_status(meta_resp)
+                    etag = meta_resp.headers.get("etag") or "*"
+
+                put_resp = await client.put(
+                    f"{VIYA_ENDPOINT}/reports/reports/{temp_report_id}/content",
+                    content=xml_text.encode("utf-8"),
+                    headers={
+                        "Content-Type": REPORT_CONTENT_XML_ACCEPT,
+                        "Accept": REPORT_CONTENT_XML_ACCEPT,
+                        "If-Match": etag,
+                    },
+                )
+                raise_for_viya_status(put_resp)
+                render_result = await report_export_helpers.verify_report_rendering_helper(
+                    temp_report_id, client, sections="all", size=size
+                )
+            finally:
+                try:
+                    del_resp = await client.delete(f"{VIYA_ENDPOINT}/reports/reports/{temp_report_id}")
+                    temp_deleted = del_resp.status_code < 400
+                except Exception:
+                    logger.warning("Failed to delete temporary CAF verification report %s", temp_report_id)
+
+        return {
+            **render_result,
+            "analysis_id": analysis_id,
+            "step_id": step_id,
+            "put_http_status": put_resp.status_code,
+            "temp_report_deleted": temp_deleted,
+        }

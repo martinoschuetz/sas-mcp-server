@@ -7,12 +7,26 @@ These exercise the validation and query-param building that back the
 ``export_report`` tool, which is the reusability win of the helpers split.
 """
 
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastmcp import Client, FastMCP
+
+from sas_mcp_server.helpers import report_export_helpers
 from sas_mcp_server.helpers.report_export_helpers import (
     REPORT_EXPORT_FORMATS,
+    SVG_ERROR_PATTERNS,
     ReportExportRequest,
     build_export_params,
+    get_report_xml_helper,
+    put_report_xml_helper,
+    scan_svg_for_errors,
     validate_export_request,
+    verify_report_rendering_helper,
 )
+from sas_mcp_server.tools import reports as report_tools
 
 
 def _req(**kw):
@@ -107,3 +121,165 @@ def test_params_pdf_passes_options_as_strings():
 def test_params_summary_has_none():
     fmt = REPORT_EXPORT_FORMATS["summary"]
     assert build_export_params(fmt, _req(export_format="summary")) == {}
+
+
+# --- BIRD XML & live multi-section rendering verification -----------------
+
+_TEST_VIYA = "https://test.viya.com"
+_TWO_SECTION_XML = (
+    '<SASReport xmlns="http://www.sas.com/sasreportmodel/bird-4.53.0">'
+    '<View><Section name="vi1" label="Fleet Overview"/>'
+    '<Section name="vi2" label="Sensor Diagnostics"/></View>'
+    "</SASReport>"
+)
+
+
+def _tool_result(call) -> dict[str, Any]:
+    return call.data if call.data is not None else json.loads(call.content[0].text)
+
+
+def test_scan_svg_for_errors_detects_all_patterns_and_ignores_clean_svg():
+    hits, snippets = scan_svg_for_errors("<svg><text>Chiller Fleet KPI: 99.4%</text></svg>")
+    assert hits == []
+    assert snippets == []
+
+    for pat in SVG_ERROR_PATTERNS:
+        svg = f"<svg><text>Banner: {pat.title()} in visual ve10</text></svg>"
+        found, snips = scan_svg_for_errors(svg)
+        assert pat in found
+        assert snips
+
+
+@pytest.mark.asyncio
+async def test_verify_report_rendering_helper_polls_and_scans_sections(monkeypatch):
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
+    polls: dict[str, int] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        if method == "GET" and path == "/reports/reports/rep-1/content":
+            return httpx.Response(200, text=_TWO_SECTION_XML)
+        if method == "POST" and path == "/reportImages/jobs":
+            body = json.loads(request.content.decode("utf-8"))
+            idx = body["sectionIndex"]
+            job_id = f"job-{idx}"
+            polls[job_id] = 0
+            return httpx.Response(201, json={"id": job_id, "state": "running"})
+        if method == "GET" and path.startswith("/reportImages/jobs/") and path.endswith("/state"):
+            job_id = path.split("/")[3]
+            polls[job_id] += 1
+            return httpx.Response(200, text="running" if polls[job_id] == 1 else "completed")
+        if method == "GET" and path in {"/reportImages/jobs/job-0", "/reportImages/jobs/job-1"}:
+            job_id = path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200,
+                json={"id": job_id, "state": "completed", "links": [{"rel": "image", "href": f"/images/{job_id}"}]},
+            )
+        if method == "GET" and path == "/images/job-0":
+            return httpx.Response(200, text="<svg><text>Healthy Overview</text></svg>")
+        if method == "GET" and path == "/images/job-1":
+            return httpx.Response(200, text="<svg><text>Cannot display the visual.</text></svg>")
+        return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA) as client:
+        res_all = await verify_report_rendering_helper("rep-1", client, sections="all", poll_interval_s=0)
+        assert res_all["status"] == "fail"
+        assert res_all["total_sections"] == 2
+        assert res_all["failed_sections"] == [1]
+        assert res_all["sections"][0]["label"] == "Fleet Overview"
+        assert res_all["sections"][0]["error_hits"] == []
+        assert res_all["sections"][1]["label"] == "Sensor Diagnostics"
+        assert "cannot display" in res_all["sections"][1]["error_hits"]
+
+        res_first_only = await verify_report_rendering_helper("rep-1", client, sections=[0], poll_interval_s=0)
+        assert res_first_only["status"] == "pass"
+        assert res_first_only["failed_sections"] == []
+
+
+@pytest.mark.asyncio
+async def test_get_and_put_report_xml_helpers(monkeypatch):
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        path, method = request.url.path, request.method
+        if method == "GET" and path == "/reports/reports/rep-1/content":
+            return httpx.Response(200, text=_TWO_SECTION_XML, headers={"ETag": '"etag-xml-1"'})
+        if method == "GET" and path == "/reports/reports/rep-1":
+            return httpx.Response(200, json={"id": "rep-1"}, headers={"ETag": '"etag-meta-2"'})
+        if method == "PUT" and path == "/reports/reports/rep-1/content":
+            assert request.headers.get("If-Match") == '"etag-meta-2"'
+            assert request.headers.get("Content-Type") == "application/vnd.sas.report.content+xml"
+            return httpx.Response(200, headers={"ETag": '"etag-meta-3"'})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA) as client:
+        got = await get_report_xml_helper("rep-1", client)
+        assert got["etag"] == '"etag-xml-1"'
+        assert len(got["sections"]) == 2
+        assert got["xml"] == _TWO_SECTION_XML
+
+        put_ok = await put_report_xml_helper("rep-1", _TWO_SECTION_XML, client)
+        assert put_ok["status"] == "ok"
+        assert put_ok["etag"] == '"etag-meta-3"'
+
+        # Invalid XML fails fast before any HTTP call
+        before = len(seen)
+        put_bad = await put_report_xml_helper("rep-1", "<SASReport><Broken></SASReport>", client)
+        assert put_bad["status"] == "xml_invalid"
+        assert len(seen) == before
+
+
+@pytest.mark.asyncio
+async def test_tier3_report_tools_wired_end_to_end(monkeypatch):
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
+    import sas_mcp_server.tools._common as common
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        if method == "GET" and path == "/reports/reports/rep-1/content":
+            return httpx.Response(200, text=_TWO_SECTION_XML, headers={"ETag": '"e1"'})
+        if method == "GET" and path == "/reports/reports/rep-1":
+            return httpx.Response(200, json={"id": "rep-1"}, headers={"ETag": '"e1"'})
+        if method == "PUT" and path == "/reports/reports/rep-1/content":
+            return httpx.Response(204, headers={"ETag": '"e2"'})
+        if method == "POST" and path == "/reportImages/jobs":
+            return httpx.Response(
+                201,
+                json={
+                    "id": "j-1",
+                    "state": "completed",
+                    "images": [{"links": [{"rel": "image", "href": "/images/j-1"}]}],
+                },
+            )
+        if method == "GET" and path == "/images/j-1":
+            return httpx.Response(200, text="<svg><text>All Good</text></svg>")
+        return httpx.Response(404)
+
+    async def _token(_ctx):
+        return "tok"
+
+    original = common.make_client
+    common.make_client = lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA)
+    try:
+        mcp = FastMCP("reports-test")
+        report_tools.register(mcp, _token)
+        async with Client(mcp) as client:
+            xml_res = _tool_result(await client.call_tool("get_report_xml", {"report_id": "rep-1"}))
+            assert xml_res["etag"] == '"e1"'
+            assert len(xml_res["sections"]) == 2
+
+            put_res = _tool_result(
+                await client.call_tool("put_report_xml", {"report_id": "rep-1", "xml_content": _TWO_SECTION_XML})
+            )
+            assert put_res["status"] == "ok"
+
+            ver_res = _tool_result(
+                await client.call_tool("verify_report_rendering", {"report_id": "rep-1", "sections": [0]})
+            )
+            assert ver_res["status"] == "pass"
+            assert ver_res["failed_sections"] == []
+    finally:
+        common.make_client = original
+

@@ -19,6 +19,8 @@ KNOWLEDGE_DIR = REPO_ROOT / "knowledge"
 SKILL_MAP: dict[str, str] = {
     "fqa": "sas-fqa",
     "caf": "sas-caf",
+    "anomaly": "sas-anomaly",
+    "va": "sas-va",
     "esp": "sas-esp",
     "forecasting": "sas-forecasting",
     "api": "sas-api",

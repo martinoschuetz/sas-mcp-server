@@ -4,7 +4,7 @@
 """Tier 3 — Reports & Visualization tools."""
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from pydantic import BeforeValidator
@@ -397,3 +397,55 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         """
         async with viya_session("delete_report", ctx) as client:
             return await report_authoring_helpers.execute_delete(report_id, client)
+
+    @mcp.tool()
+    async def verify_report_rendering(
+        report_id: str,
+        ctx: Context,
+        sections: list[int] | Literal["all"] = "all",
+        size: str = "1400x900",
+    ) -> dict[str, Any]:
+        """Render every requested section via ``/reportImages/jobs`` and scan SVGs for VA errors.
+
+        Detects Visual Analytics runtime failures (such as *"Insufficient information
+        to fulfill the request."*, *"Cannot display"*, *"Unable to"*, *"No data"*,
+        or *"Could not"*) across every page/section of a report.
+
+        Args:
+            report_id: The report ID to verify.
+            sections: ``"all"`` (default) to check every ``<Section>`` in the report,
+                or a list of 0-based section indices (e.g. ``[0, 1]``).
+            size: Image render size passed to ``/reportImages/jobs`` (default ``"1400x900"``).
+        """
+        async with viya_session("verify_report_rendering", ctx) as client:
+            return await report_export_helpers.verify_report_rendering_helper(
+                report_id, client, sections=sections, size=size
+            )
+
+    @mcp.tool()
+    async def get_report_xml(report_id: str, ctx: Context) -> dict[str, Any]:
+        """Fetch a Visual Analytics report's raw BIRD XML definition.
+
+        Useful for inspecting ``<Prompt>``, ``<Interaction>``, ``<CasResource>``,
+        and ``<SASReportState>`` bindings directly.
+
+        Args:
+            report_id: The report ID to fetch.
+        """
+        async with viya_session("get_report_xml", ctx) as client:
+            return await report_export_helpers.get_report_xml_helper(report_id, client)
+
+    @mcp.tool()
+    async def put_report_xml(report_id: str, xml_content: str, ctx: Context) -> dict[str, Any]:
+        """Validate and upload raw BIRD XML to an existing Visual Analytics report.
+
+        Pre-validates *xml_content* with ``xml.etree.ElementTree.fromstring`` before
+        any HTTP call, fetches the report's current ``ETag``, and PUTs the XML with
+        ``If-Match``.
+
+        Args:
+            report_id: The target report ID to update.
+            xml_content: Complete well-formed BIRD XML document.
+        """
+        async with viya_session("put_report_xml", ctx) as client:
+            return await report_export_helpers.put_report_xml_helper(report_id, xml_content, client)

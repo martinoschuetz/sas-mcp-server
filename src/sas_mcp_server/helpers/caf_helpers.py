@@ -34,11 +34,14 @@ of the contract the published API spec leaves open.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import io
+import json
 import re
 import zipfile
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -50,6 +53,7 @@ from .caf_registry import (
     AMBIENT_TOKENS,
     ANALYSIS_TYPES,
     ARRAY_CONTROLS,
+    CODE_TOKENS,
     COLUMN_SLOT_ATTR,
     COMPANION_SUFFIXES,
     CTX_METHODS,
@@ -680,6 +684,48 @@ def read_package(data: bytes) -> dict[str, Any]:
     }
 
 
+def hydrate_local_caf_folder(folder_path: Path) -> dict[str, Any]:
+    """Hydrate a canonical CAF directory into a full spec dict.
+
+    Mirrors ``build_package.py``'s ``hydrate_spec()`` so tools can validate and
+    package a raw CAF source folder (``spec.json`` + ``steps/<STEP_ID>.sas`` +
+    ``output/<STEP_ID>_vaoutput.template``) without building a zip first.
+    """
+    folder = Path(folder_path)
+    spec_path = folder / "spec.json"
+    if not spec_path.exists():
+        raise FileNotFoundError(f"Missing spec.json in CAF directory: {folder}")
+
+    raw_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    raw_spec.setdefault("zip_modified_at", raw_spec.get("modified_time", _EMPTY_STAMP))
+    hydrated = copy.deepcopy(raw_spec)
+
+    for step in hydrated.get("steps", []):
+        step_id = str(_pick(step, "id", "step_id", default=""))
+        explicit_code = "code_file" in step
+        code_rel = step.pop("code_file", f"steps/{step_id}.sas")
+        code_path = folder / code_rel
+        if explicit_code and not code_path.exists():
+            raise FileNotFoundError(f"Missing step SAS file for {step_id}: {code_path}")
+        if code_path.exists():
+            step["code"] = code_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+        explicit_tmpl = "vaoutput_template_file" in step
+        default_tmpl_rel = f"output/{template_filename(step_id)}"
+        tmpl_rel = step.pop("vaoutput_template_file", default_tmpl_rel)
+        tmpl_path = folder / tmpl_rel
+        if not tmpl_path.exists() and not explicit_tmpl:
+            alt_tmpl = folder / f"output/{step_id}{TEMPLATE_SUFFIX}"
+            if alt_tmpl.exists():
+                tmpl_path = alt_tmpl
+        if explicit_tmpl and not tmpl_path.exists():
+            raise FileNotFoundError(f"Missing VA output template for {step_id}: {tmpl_path}")
+        if tmpl_path.exists():
+            step["vaoutput_template"] = tmpl_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    return hydrated
+
+
 # --- tokens ------------------------------------------------------------------
 
 
@@ -915,6 +961,369 @@ def tokenize_report_xml(
 
 # --- validation --------------------------------------------------------------
 
+_AIOT_ENTITY_MAP: dict[str, str] = {
+    "amp": "&",
+    "lt": "<",
+    "gt": ">",
+    "quot": '"',
+    "apos": "'",
+}
+_AIOT_ENTITY_RE = re.compile(r"&(amp|lt|gt|quot|apos);")
+_CDATA_RE = re.compile(r"<!\[CDATA\[.*?\]\]>", re.DOTALL)
+_UNSAFE_GLOBAL_ENTITY_RE = re.compile(r"&(?:amp;(?!apos;)|lt;|gt;)")
+_TAG_RE = re.compile(r"<[^>]+>", re.DOTALL)
+_RESOLVEONUI_ALLOWED_CONTROLS: frozenset[str] = frozenset({"STABLEPERIOD", "MULTIINPCHKTABLE"})
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CURRENT_STEP_COND_RE = re.compile(r"#?ctx\.getCurrentStep\s*\(")
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _xml_snippet(text: str, line: int, col: int, radius: int = 40) -> str:
+    lines = text.splitlines()
+    if 1 <= line <= len(lines):
+        raw = lines[line - 1]
+        start = max(0, col - radius)
+        end = min(len(raw), col + radius)
+        return raw[start:end]
+    return ""
+
+
+def _strip_go_template_for_xml_parse(template: str) -> str:
+    """Replace Go template actions so the remaining XML can be parsed statically.
+
+    Keeps the first branch of ``{{if ...}}...{{else}}...{{end}}`` blocks, drops
+    variable assignments and Go comments, and replaces value expressions with a
+    benign ``PLACEHOLDER`` token.
+    """
+    out: list[str] = []
+    pos = 0
+    stack: list[tuple[str, bool]] = []
+
+    def active() -> bool:
+        return all(flag for _, flag in stack)
+
+    for match in re.finditer(r"\{\{.*?\}\}", template, flags=re.DOTALL):
+        if active():
+            out.append(template[pos : match.start()])
+        pos = match.end()
+        inner = match.group(0)[2:-2].strip()
+        if inner.startswith("-"):
+            inner = inner[1:].strip()
+        if inner.endswith("-"):
+            inner = inner[:-1].strip()
+        if inner.startswith("/*"):
+            continue
+        if re.match(r"^if\b", inner):
+            stack.append(("if", True))
+        elif re.match(r"^else\b", inner):
+            if stack:
+                kind, _ = stack[-1]
+                stack[-1] = (kind, False)
+        elif re.match(r"^(?:range|with|define|block)\b", inner):
+            stack.append(("other", True))
+        elif re.match(r"^end\b", inner):
+            if stack:
+                stack.pop()
+        elif re.match(r"^\$[A-Za-z0-9_]+\s*:?=", inner) or re.match(r"^template\b", inner):
+            continue
+        elif active():
+            out.append("PLACEHOLDER")
+    if active():
+        out.append(template[pos:])
+    return "".join(out)
+
+
+def validate_va_template_xml(
+    template: str,
+    step_id: str,
+    *,
+    kind: str = "CUSTOM",
+) -> list[dict[str, Any]]:
+    """Validate a step's ``*_vaoutput.template`` against AIoT live-output hazards.
+
+    Checks:
+    * ``va_template_unsafe_entity`` (error): flags ``&amp;`` (excluding double-escaped
+      ``&amp;apos;``), ``&lt;``, ``&gt;``, and ``&quot;`` inside XML attributes. AIoT's
+      Go backend decodes XML entities on ``POST .../outputs``, turning ``&amp;`` into a
+      raw ``&`` and crashing Visual Analytics with *"Insufficient information to fulfill
+      the request."* ``&apos;`` is safe and never flagged.
+    * ``va_template_simulated_parse`` (error): substitutes Go template tokens, applies
+      AIoT's entity decoding, and parses with ``xml.etree.ElementTree.fromstring()``.
+    * ``va_template_report_state`` (warning): warns if ``<SASReportState>`` holds
+      persisted view/selection state instead of ``<SASReportState><View/></SASReportState>``.
+    """
+    if not template or not template.strip():
+        return []
+
+    issues: list[dict[str, Any]] = []
+    where = f"step '{step_id or '?'}' vaoutput_template"
+
+    # Mask CDATA sections with spaces (preserving newlines) so line numbers remain exact.
+    masked = _CDATA_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), template)
+
+    entity_hits = 0
+    max_entity_reports = 10
+    for m in _UNSAFE_GLOBAL_ENTITY_RE.finditer(masked):
+        entity_hits += 1
+        if entity_hits > max_entity_reports:
+            break
+        line = masked.count("\n", 0, m.start()) + 1
+        line_start = masked.rfind("\n", 0, m.start()) + 1
+        col = m.start() - line_start
+        entity = m.group(0)
+        issues.append(
+            {
+                "severity": "error",
+                "where": where,
+                "rule": "va_template_unsafe_entity",
+                "entity": entity,
+                "line": line,
+                "column": col,
+                "snippet": _xml_snippet(template, line, col),
+                "message": (
+                    f"Unsafe XML entity '{entity}' at line {line}, col {col}. AIoT's Go backend "
+                    "decodes XML entities on POST .../outputs, turning it into a raw character "
+                    "that breaks BIRD XML and causes Visual Analytics to fail with "
+                    "'Insufficient information to fulfill the request.' Use plain-text "
+                    "alternatives instead ('and', 'lt', 'gt')."
+                ),
+            }
+        )
+
+    # Check &quot; inside XML tags/attributes (error) vs element text (warning).
+    attr_quot_positions: set[int] = set()
+    for tag_match in _TAG_RE.finditer(masked):
+        tag_text = tag_match.group(0)
+        for qm in re.finditer(r"&quot;", tag_text):
+            abs_pos = tag_match.start() + qm.start()
+            attr_quot_positions.add(abs_pos)
+            entity_hits += 1
+            if entity_hits > max_entity_reports:
+                break
+            line = masked.count("\n", 0, abs_pos) + 1
+            line_start = masked.rfind("\n", 0, abs_pos) + 1
+            col = abs_pos - line_start
+            issues.append(
+                {
+                    "severity": "error",
+                    "where": where,
+                    "rule": "va_template_unsafe_entity",
+                    "entity": "&quot;",
+                    "line": line,
+                    "column": col,
+                    "snippet": _xml_snippet(template, line, col),
+                    "message": (
+                        f"Unsafe XML entity '&quot;' inside an XML attribute at line {line}, "
+                        f"col {col}. AIoT decodes '&quot;' to a raw double quote on POST .../outputs, "
+                        "breaking the XML attribute and Visual Analytics. Use plain text or single quotes."
+                    ),
+                }
+            )
+    for qm in re.finditer(r"&quot;", masked):
+        if qm.start() in attr_quot_positions:
+            continue
+        line = masked.count("\n", 0, qm.start()) + 1
+        line_start = masked.rfind("\n", 0, qm.start()) + 1
+        col = qm.start() - line_start
+        issues.append(
+            {
+                "severity": "warning",
+                "where": where,
+                "rule": "va_template_unsafe_entity",
+                "entity": "&quot;",
+                "line": line,
+                "column": col,
+                "snippet": _xml_snippet(template, line, col),
+                "message": (
+                    f"XML entity '&quot;' in element text at line {line}, col {col} will be decoded "
+                    "by AIoT on POST .../outputs. Prefer plain-text phrasing where possible."
+                ),
+            }
+        )
+        break
+
+    # Simulated post-AIoT parse: substitute Go template tokens, decode entities, parse XML.
+    simulated = _strip_go_template_for_xml_parse(template)
+    simulated = _AIOT_ENTITY_RE.sub(lambda m: _AIOT_ENTITY_MAP[m.group(1)], simulated)
+    simulated = re.sub(
+        r"^\s*(?:<!--.*?-->\s*)*(<\?xml[^>]*\?>)", r"\1", simulated, flags=re.DOTALL
+    ).lstrip()
+
+    docs = re.findall(r"<SASReport\b.*?</SASReport>", simulated, flags=re.DOTALL)
+    to_parse = docs if len(docs) > 1 else [simulated]
+    parsed_roots: list[ET.Element] = []
+
+    for doc in to_parse:
+        try:
+            parsed_roots.append(ET.fromstring(doc))  # noqa: S314 - local template validation
+        except ET.ParseError as exc:
+            line, col = exc.position
+            snippet = _xml_snippet(doc, line, col)
+            severity = "warning" if (kind != "CUSTOM" and "{{if" in template) else "error"
+            issues.append(
+                {
+                    "severity": severity,
+                    "where": where,
+                    "rule": "va_template_simulated_parse",
+                    "line": line,
+                    "column": col,
+                    "snippet": snippet,
+                    "message": (
+                        f"Simulated post-AIoT XML parse failed at line {line}, column {col}: {exc}. "
+                        f"Context: {snippet!r}"
+                    ),
+                }
+            )
+            break
+
+    # Check <SASReportState> for stale view/selection state.
+    for root in parsed_roots:
+        for state_el in root.iter():
+            if _local_tag(state_el.tag) != "SASReportState":
+                continue
+            children = list(state_el)
+            is_clean = len(children) == 0 or (
+                len(children) == 1
+                and _local_tag(children[0].tag) == "View"
+                and len(list(children[0])) == 0
+                and not (children[0].text or "").strip()
+                and not children[0].attrib
+            )
+            if not is_clean:
+                issues.append(
+                    {
+                        "severity": "warning",
+                        "where": where,
+                        "rule": "va_template_report_state",
+                        "message": (
+                            "<SASReportState> contains non-empty view or selection state. "
+                            "Replace it with '<SASReportState><View/></SASReportState>' so "
+                            "persisted state does not override runtime prompts or defaults."
+                        ),
+                    }
+                )
+            break
+
+    return issues
+
+
+def inspect_live_output_xml(xml_text: str) -> dict[str, Any]:
+    """Inspect raw BIRD XML returned by ``POST .../steps/{step_id}/outputs``.
+
+    Detects XML parse failures (such as AIoT entity-unescaping corruption),
+    unresolved ``{{...}}`` template expressions, ``<no value>`` substitutions,
+    and empty ``table=""`` slots, and extracts sections, prompts, and CAS
+    data-source / column references.
+    """
+    text = xml_text or ""
+    raw_bytes = len(text.encode("utf-8"))
+    unresolved = sorted(set(re.findall(r"\{\{[^}]+\}\}", text)))
+    no_value_count = text.count("<no value>")
+    empty_table_attrs = len(re.findall(r'table\s*=\s*""', text))
+
+    if not text.strip():
+        return {
+            "xml_valid": False,
+            "xml_error": "Empty outputValue returned by AIoT.",
+            "line": None,
+            "column": None,
+            "snippet": "",
+            "bytes": raw_bytes,
+            "unresolved_tokens": unresolved,
+            "no_value_count": no_value_count,
+            "empty_table_attrs": empty_table_attrs,
+            "sections": [],
+            "prompts": [],
+            "data_sources": [],
+        }
+
+    try:
+        root = ET.fromstring(text)  # noqa: S314 - authenticated Viya response
+    except ET.ParseError as exc:
+        line, col = exc.position
+        return {
+            "xml_valid": False,
+            "xml_error": str(exc),
+            "line": line,
+            "column": col,
+            "snippet": _xml_snippet(text, line, col),
+            "bytes": raw_bytes,
+            "unresolved_tokens": unresolved,
+            "no_value_count": no_value_count,
+            "empty_table_attrs": empty_table_attrs,
+            "sections": [],
+            "prompts": [],
+            "data_sources": [],
+        }
+
+    sections: list[dict[str, str]] = []
+    view_el = next((c for c in root if _local_tag(c.tag) == "View"), None)
+    section_iter = view_el.iter() if view_el is not None else root.iter()
+    for el in section_iter:
+        if _local_tag(el.tag) == "Section":
+            sections.append({"name": el.get("name", ""), "label": el.get("label", "")})
+
+    prompts: list[dict[str, Any]] = []
+    for el in root.iter():
+        if _local_tag(el.tag) in {"Prompt", "PromptDefinition"}:
+            defaults: list[str] = []
+            for child in el.iter():
+                tag = _local_tag(child.tag)
+                if tag in {"Value", "DefaultValue", "StringValue", "NumericValue"}:
+                    val = child.get("value") or (child.text or "").strip()
+                    if val:
+                        defaults.append(val)
+            prompts.append(
+                {
+                    "name": el.get("name", ""),
+                    "label": el.get("label", ""),
+                    "type": el.get("type", ""),
+                    "defaults": defaults,
+                }
+            )
+
+    data_sources: list[dict[str, Any]] = []
+    for ds in root.iter():
+        if _local_tag(ds.tag) != "DataSource":
+            continue
+        cas_el = next((c for c in ds.iter() if _local_tag(c.tag) == "CasResource"), None)
+        if cas_el is None:
+            continue
+        cols = sorted(
+            {
+                xref
+                for item in ds.iter()
+                if _local_tag(item.tag) == "DataItem"
+                and (xref := (item.get("xref") or "").strip())
+            }
+        )
+        data_sources.append(
+            {
+                "name": ds.get("name", ""),
+                "label": ds.get("label", ""),
+                "server": cas_el.get("server", ""),
+                "library": cas_el.get("library", ""),
+                "table": cas_el.get("table", ""),
+                "columns": cols,
+            }
+        )
+
+    return {
+        "xml_valid": True,
+        "xml_error": None,
+        "bytes": raw_bytes,
+        "unresolved_tokens": unresolved,
+        "no_value_count": no_value_count,
+        "empty_table_attrs": empty_table_attrs,
+        "sections": sections,
+        "prompts": prompts,
+        "data_sources": data_sources,
+    }
+
+
 def _suggest(value: str, allowed: Any) -> list[str]:
     return difflib.get_close_matches(str(value), sorted(allowed), n=3, cutoff=0.5)
 
@@ -949,6 +1358,7 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
     if not steps:
         add("error", "steps", "at least one step is required.")
 
+    declared_orders: list[int] = []
     step_ids: set[str] = set()
     declared: set[str] = set()
     for step in steps:
@@ -959,6 +1369,13 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
         elif step_id in step_ids:
             add("error", where, f"duplicate step id '{step_id}'.")
         step_ids.add(step_id)
+
+        raw_order = _pick(step, "order")
+        if raw_order is not None:
+            try:
+                declared_orders.append(int(raw_order))
+            except (TypeError, ValueError):
+                add("warning", where, f"step order '{raw_order}' is not an integer.")
 
         names_in_step: set[str] = set()
         for param in _pick(step, "parameters", default=[]):
@@ -1002,7 +1419,7 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
 
             lookup = _pick(param, "lookup")
             if lookup:
-                issues.extend(_validate_lookup(lookup, pwhere))
+                issues.extend(_validate_lookup(lookup, pwhere, control=str(control)))
                 if control == "STABLEPERIOD" and _pick(lookup, "type") != "CASTABLE":
                     add("error", pwhere, "STABLEPERIOD requires a CASTABLE lookup naming the key and value columns.")
 
@@ -1019,13 +1436,43 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
                             did_you_mean=_suggest(ref, names_in_step),
                         )
 
-        code = _pick(step, "code", default="")
+        code = _pick(step, "code", default="") or ""
         if code and kind == "CUSTOM" and "%afi_caf_postprocess" not in code and "%anl_driver" not in code:
             add(
                 "warning",
                 where,
                 "code declares no outputs: without %afi_caf_postprocess (or %anl_driver) nothing "
                 "is promoted to QASANLOUT and every template token stays unresolved.",
+            )
+        if code:
+            comment_spans = [(m.start(), m.end()) for m in _BLOCK_COMMENT_RE.finditer(code)]
+            if comment_spans:
+                for tok in CODE_TOKENS:
+                    idx = code.find(tok)
+                    if idx != -1 and any(start <= idx < end for start, end in comment_spans):
+                        add(
+                            "warning",
+                            where,
+                            f"Code token '{tok}' first appears inside a /* ... */ comment block. "
+                            "AIoT replaces each ?token ONCE at its first occurrence, so mentioning it "
+                            "in a comment silently leaves the executable call unreplaced.",
+                            rule="code_token_in_comment",
+                            token=tok,
+                        )
+
+        template = _pick(step, "vaoutput_template", "template") or ""
+        if template:
+            issues.extend(validate_va_template_xml(template, step_id, kind=str(kind).upper()))
+
+    if declared_orders and len(declared_orders) == len(steps):
+        expected = list(range(1, len(steps) + 1))
+        if sorted(declared_orders) != expected:
+            add(
+                "warning",
+                "steps",
+                f"Step orders {declared_orders} are not contiguous 1..{len(steps)}. "
+                "Keep step orders contiguous (1..N) to avoid ordering ambiguity in AIoT.",
+                rule="step_order_non_contiguous",
             )
 
     for interaction in _pick(spec, "interactions", default=[]):
@@ -1047,11 +1494,21 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
         combinator = _pick(interaction, "combinator", default="AND")
         if combinator not in {"AND", "OR"}:
             add("error", where, f"combinator '{combinator}' must be AND or OR.")
+        condition = str(_pick(interaction, "condition", "Condition", default="") or "")
+        if condition and _CURRENT_STEP_COND_RE.search(condition):
+            add(
+                "warning",
+                where,
+                "#ctx.getCurrentStep() in <Condition> returns '' during initial step open in "
+                "AIoT's app.js, which can prevent step-open cascades from firing. Leave <Condition> "
+                "empty for unconditional cascades or verify behavior on initial step open.",
+                rule="interaction_condition_current_step",
+            )
         expressions = " ".join(
             str(_pick(a, "expression", "action", default="") if isinstance(a, dict) else a)
             for a in _pick(interaction, "actions", default=[])
         )
-        text = f"{_pick(interaction, 'condition', default='')} {expressions}"
+        text = f"{condition} {expressions}"
         for method in re.findall(r"#?ctx\.(\w+)\s*\(", text):
             if method not in CTX_METHODS:
                 add(
@@ -1073,7 +1530,7 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
-def _validate_lookup(lookup: dict[str, Any], where: str) -> list[dict[str, Any]]:
+def _validate_lookup(lookup: dict[str, Any], where: str, control: str = "") -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     kind = _pick(lookup, "type")
     if kind is not None and kind not in LOOKUP_TYPES:
@@ -1085,23 +1542,63 @@ def _validate_lookup(lookup: dict[str, Any], where: str) -> list[dict[str, Any]]
                 "(omitted = a reference to a shared platform lookup by id).",
             }
         )
+    lookup_id = str(_pick(lookup, "id", default="") or "")
+    if len(lookup_id) > 36:
+        issues.append(
+            {
+                "severity": "error",
+                "where": where,
+                "rule": "lookup_id_too_long",
+                "message": (
+                    f"lookup id '{lookup_id}' is {len(lookup_id)} characters (max 36). "
+                    "Viya rejects longer lookup IDs with HTTP 400 errorCode 124206."
+                ),
+            }
+        )
+    lookup_name = str(_pick(lookup, "name", default="") or "")
+    if len(lookup_name) > 36:
+        issues.append(
+            {
+                "severity": "error",
+                "where": where,
+                "rule": "lookup_name_too_long",
+                "message": (
+                    f"lookup name '{lookup_name}' is {len(lookup_name)} characters (max 36). "
+                    "Viya rejects longer lookup names with HTTP 400 errorCode 124206."
+                ),
+            }
+        )
     rest = _pick(lookup, "rest") or {}
     cas = _pick(lookup, "cas_table") or {}
-    interpolating = "{{" in str(_pick(rest, "uri", default="")) or "{{" in str(_pick(cas, "where", default=""))
+    interpolating = "{{" in str(_pick(rest, "uri", default="")) or any(
+        "{{" in str(_pick(cas, field, default=""))
+        for field in ("library", "table", "key_column", "value_column", "where")
+    )
     resolve_on_ui = str((_pick(lookup, "properties", default={}) or {}).get("RESOLVEONUI", "")).lower() == "true"
-    if interpolating and not resolve_on_ui:
-        # A warning, not an error: plenty of shipped lookups interpolate without
-        # it and work, because a cascade that re-fetches them on every change of
-        # the source parameter never sees a stale value. It is the fix when a
-        # picker shows values for the previously selected parent.
+    ctrl_upper = control.upper()
+    if resolve_on_ui and ctrl_upper and ctrl_upper not in _RESOLVEONUI_ALLOWED_CONTROLS:
+        issues.append(
+            {
+                "severity": "error",
+                "where": where,
+                "rule": "lookup_resolveonui_forbidden",
+                "message": (
+                    f"RESOLVEONUI=true is set on {ctrl_upper}, which wipes saved selections on "
+                    "step open in AIoT's app.js. Remove RESOLVEONUI from this lookup — "
+                    "RESOLVEONUI=true is only valid on STABLEPERIOD and MULTIINPCHKTABLE."
+                ),
+            }
+        )
+    elif ctrl_upper in _RESOLVEONUI_ALLOWED_CONTROLS and interpolating and not resolve_on_ui:
         issues.append(
             {
                 "severity": "warning",
                 "where": where,
-                "message": "this lookup interpolates another parameter's value without setting "
-                "RESOLVEONUI=true. If the picker shows values for the PREVIOUS selection, that "
-                "is why — the lookup resolved server-side against a stale value. Add "
-                "properties={'RESOLVEONUI': 'true'}, or make sure an interaction re-fetches it.",
+                "rule": "lookup_resolveonui_recommended",
+                "message": (
+                    f"{ctrl_upper} lookup interpolates live parameter values without RESOLVEONUI=true. "
+                    "Set properties={'RESOLVEONUI': 'true'} so the chart resolves against current selections."
+                ),
             }
         )
     if kind == "CASTABLE" and cas and not _pick(cas, "table"):
@@ -1282,8 +1779,10 @@ def describe(topic: str | None = None, control: str | None = None) -> dict[str, 
                 "static": "No lookup at all — <PossibleValues><Values key= value=/> instead.",
             },
             "functions": TEMPLATE_FUNCTIONS,
-            "critical": "A lookup that interpolates another parameter's value MUST set "
-            "RESOLVEONUI=true, or it resolves server-side against a stale value.",
+            "critical": "Only set RESOLVEONUI=true on STABLEPERIOD or MULTIINPCHKTABLE controls. "
+            "Setting RESOLVEONUI=true on DROPDOWN, SINGLESELECT, or MULTISELECT wipes saved "
+            "selections on step open in AIoT's app.js; use an interaction with "
+            "#ctx.fetchPossibleValues(...) to cascade those controls instead.",
             "escaping": "The WhereCondition lives in XML: write <> as &lt;&gt;.",
         },
         "containers": {
@@ -1422,7 +1921,13 @@ async def upload_package(
             body: dict[str, Any] = {}
             if resp.content and "json" in resp.headers.get("content-type", "").lower():
                 body = resp.json()
-            return {"status": "ok", "http_status": resp.status_code, "encoding": strategy, "response": body}
+            return {
+                "status": "ok",
+                "http_status": resp.status_code,
+                "encoding": strategy,
+                "etag": resp.headers.get("etag"),
+                "response": body,
+            }
         attempts.append({"encoding": strategy, "http_status": resp.status_code, "detail": resp.text[:500]})
         # A 403 here is not a package problem, and it is easy to misread as a
         # missing group. On the reference deployment it is not one: the same

@@ -16,6 +16,13 @@ from cachetools import TTLCache
 from fastmcp import Context, FastMCP
 
 from ..config import AIOT_LAUNCH_KEY_DIM, AIOT_LAUNCH_TRANSPOSE, VIYA_ENDPOINT
+from ..helpers.iot_caf_qa_helpers import (
+    audit_folder_analyses,
+    extract_required_param_defaults,
+    parse_model_ui_steps,
+    rerun_analyses_waves,
+    simulate_step_lookups,
+)
 from ..viya_client import logger, make_client
 from ..viya_utils import _token_user_key, run_one_snippet
 from ._common import make_session_helpers
@@ -1102,15 +1109,31 @@ def register(
 
     @mcp.tool()
     async def update_analysis_step_parameters_tool(
-        analysis_id: str, step_id: str, parameters: dict, ctx: Context
-    ) -> dict:
-        """
-        Updates specific input parameters for a single step of an Analysis. 
-        Pass a dictionary of parameterName: parameterValue.
+        analysis_id: str,
+        step_id: str,
+        parameters: dict[str, Any],
+        ctx: Context,
+        backfill_required_defaults: bool = True,
+        strict_single_select: bool = True,
+    ) -> dict[str, Any]:
+        """Updates specific input parameters for a single step of an Analysis.
+
+        Pass a dictionary of ``parameterName: parameterValue``.
+
+        Args:
+            analysis_id: Target AIoT analysis UUID.
+            step_id: Step instance UUID or ``modelStepId`` (e.g. ``ANOMALY_ENSEMBLE_2``).
+            parameters: Mapping of parameter names to new values.
+            backfill_required_defaults: When ``True`` (default) and Viya rejects the PUT with
+                HTTP 400 ``errorCode 76250`` (missing required input parameter), automatically
+                fetch the model's ``ui+xml``, backfill missing ``required="true"`` defaults,
+                and retry the PUT once.
+            strict_single_select: When ``True`` (default), refuse comma-separated values passed
+                to ``SINGLESELECT`` or ``DROPDOWN`` parameters before corrupting UI retention.
         """
         logger.info("--- TOOL USED: update_analysis_step_parameters_tool (%s, %s) ---", analysis_id, step_id)
         token = await get_token(ctx)
-        
+
         async with make_client(token) as client:
             analysis_url = f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}"
             resp_get = await client.get(
@@ -1120,33 +1143,168 @@ def register(
             resp_get.raise_for_status()
             etag = resp_get.headers.get("ETag") or "*"
             target = resp_get.json()
+            model_name = str(target.get("modelName") or "")
 
             matched_step = None
             for s in target.get("steps", []):
                 if s.get("id") == step_id or s.get("modelStepId") == step_id:
                     matched_step = s
-                    for p in s.get("inputParameters", []):
-                        p_name = p.get("parameterName")
-                        if p_name in parameters:
-                            p["parameterValue"] = str(parameters[p_name])
                     break
             if matched_step is None:
                 raise ValueError(f"Step {step_id} not found in analysis {analysis_id}")
+
+            matched_model_step_id = str(matched_step.get("modelStepId") or matched_step.get("id") or step_id)
+            cached_ui_xml: str | None = None
+
+            async def _load_model_ui_xml() -> str:
+                nonlocal cached_ui_xml
+                if cached_ui_xml is not None:
+                    return cached_ui_xml
+                xml_text = ""
+                if model_name:
+                    resp_model_ui = await client.get(
+                        f"{VIYA_ENDPOINT}/iotAnalysisModels/models/{model_name}",
+                        headers={"Accept": "application/vnd.sas.iot.analysis.model.ui+xml"},
+                    )
+                    if resp_model_ui.status_code == 200 and resp_model_ui.text.strip():
+                        xml_text = resp_model_ui.text
+                if not xml_text:
+                    resp_anl_ui = await client.get(
+                        analysis_url,
+                        headers={"Accept": "application/vnd.sas.iot.analysis.ui+xml"},
+                    )
+                    if resp_anl_ui.status_code == 200 and resp_anl_ui.text.strip():
+                        xml_text = resp_anl_ui.text
+                cached_ui_xml = xml_text
+                return xml_text
+
+            if strict_single_select and any(v is not None and "," in str(v) for v in parameters.values()):
+                ui_xml = await _load_model_ui_xml()
+                if ui_xml:
+                    ui_steps = parse_model_ui_steps(ui_xml)
+                    ui_step = next(
+                        (
+                            st
+                            for st in ui_steps
+                            if st.get("id") == matched_model_step_id
+                            or st.get("modelStepId") == matched_model_step_id
+                            or st.get("id") == matched_step.get("id")
+                        ),
+                        None,
+                    )
+                    if ui_step is not None:
+                        controls_by_name = {
+                            p["name"]: str(p.get("displayControl") or "").upper()
+                            for p in ui_step.get("parameters", [])
+                        }
+                        violations = [
+                            {
+                                "parameter": p_name,
+                                "displayControl": controls_by_name[p_name],
+                                "value": str(p_val),
+                            }
+                            for p_name, p_val in parameters.items()
+                            if p_val is not None
+                            and "," in str(p_val)
+                            and controls_by_name.get(p_name) in {"SINGLESELECT", "DROPDOWN"}
+                        ]
+                        if violations:
+                            return {
+                                "status": "error",
+                                "error": "multi_value_in_single_select",
+                                "analysis_id": analysis_id,
+                                "step_id": matched_model_step_id,
+                                "invalid_parameters": violations,
+                                "message": (
+                                    "Refused to save comma-separated value(s) into SINGLESELECT/DROPDOWN "
+                                    f"parameter(s) {[v['parameter'] for v in violations]}. Pass a single valid key "
+                                    "or set strict_single_select=False to override."
+                                ),
+                            }
+
+            input_params: list[dict[str, Any]] = list(matched_step.get("inputParameters") or [])
+            matched_step["inputParameters"] = input_params
+            existing_by_name: dict[str, dict[str, Any]] = {}
+            for p in input_params:
+                p_name = p.get("parameterName")
+                if p_name is not None:
+                    existing_by_name[str(p_name)] = p
+                if p_name in parameters:
+                    p["parameterValue"] = str(parameters[p_name])
+            for p_name, p_val in parameters.items():
+                if p_name not in existing_by_name:
+                    new_param = {"parameterName": p_name, "parameterValue": str(p_val)}
+                    input_params.append(new_param)
+                    existing_by_name[p_name] = new_param
+
+            def _put_headers(match_etag: str) -> dict[str, str]:
+                return {
+                    "Accept": "application/vnd.sas.iot.analysis+json",
+                    "Content-Type": "application/vnd.sas.iot.analysis+json",
+                    "If-Match": match_etag,
+                    "Authorization": f"Bearer {token}",
+                }
 
             # sas-iot-analysis only persists inputParameters for steps[0] on PUT while keeping
             # all other steps in mfgapp.analysis_ins_step intact; send [matched_step] so
             # downstream multi-step updates (Step 2 / Step 3+) are reliably persisted.
             put_payload = {**target, "steps": [matched_step]}
-            res = await client.put(
-                analysis_url,
-                json=put_payload,
-                headers={
-                    "Accept": "application/vnd.sas.iot.analysis+json",
-                    "Content-Type": "application/vnd.sas.iot.analysis+json",
-                    "If-Match": etag,
-                    "Authorization": f"Bearer {token}",
-                },
-            )
+            res = await client.put(analysis_url, json=put_payload, headers=_put_headers(etag))
+
+            if res.status_code == 400 and backfill_required_defaults:
+                try:
+                    err_body = res.json()
+                except ValueError:
+                    err_body = {}
+                err_code = err_body.get("errorCode") if isinstance(err_body, dict) else None
+                err_msg = str(err_body.get("message") or "") if isinstance(err_body, dict) else ""
+                is_missing_req = (
+                    err_code == 76250
+                    or "required input parameter is missing" in err_msg.lower()
+                    or "required input parameter is missing" in (res.text or "").lower()
+                )
+                if is_missing_req:
+                    ui_xml = await _load_model_ui_xml()
+                    required_defaults = extract_required_param_defaults(ui_xml, matched_model_step_id) if ui_xml else {}
+                    backfilled: list[str] = []
+                    for req_name, req_default in required_defaults.items():
+                        existing = existing_by_name.get(req_name)
+                        if existing is None:
+                            new_param = {"parameterName": req_name, "parameterValue": req_default}
+                            input_params.append(new_param)
+                            existing_by_name[req_name] = new_param
+                            backfilled.append(req_name)
+                        elif existing.get("parameterValue") in (None, ""):
+                            existing["parameterValue"] = req_default
+                            backfilled.append(req_name)
+
+                    if backfilled:
+                        retry_etag = etag
+                        if not retry_etag or retry_etag == "*":
+                            refetch = await client.get(
+                                analysis_url,
+                                headers={"Accept": "application/vnd.sas.iot.analysis+json"},
+                            )
+                            if refetch.status_code == 200 and refetch.headers.get("ETag"):
+                                retry_etag = refetch.headers["ETag"]
+                        put_payload = {**target, "steps": [matched_step]}
+                        res_retry = await client.put(analysis_url, json=put_payload, headers=_put_headers(retry_etag))
+                        if res_retry.status_code == 412:
+                            refetch = await client.get(
+                                analysis_url,
+                                headers={"Accept": "application/vnd.sas.iot.analysis+json"},
+                            )
+                            if refetch.status_code == 200 and refetch.headers.get("ETag"):
+                                retry_etag = refetch.headers["ETag"]
+                                res_retry = await client.put(
+                                    analysis_url, json=put_payload, headers=_put_headers(retry_etag)
+                                )
+                        res_retry.raise_for_status()
+                        result_data = res_retry.json()
+                        if isinstance(result_data, dict):
+                            result_data["backfilled_parameters"] = backfilled
+                        return result_data
+
             res.raise_for_status()
             return res.json()
 
@@ -1170,6 +1328,142 @@ def register(
             if not poll_url:
                 raise RuntimeError("Failed to obtain a pollable job or step status URL when launching step.")
             return await poll_job(poll_url, token, poll_interval=2.0)
+
+    @mcp.tool()
+    async def test_iot_step_lookups(
+        analysis_id: str,
+        ctx: Context,
+        step_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Simulate AIoT UI ``POST .../possibleValues`` lookups and verify saved parameter retention.
+
+        Checks ``SINGLESELECT``/``DROPDOWN`` key retention (flagging comma-separated values and
+        ``RESOLVEONUI`` leaks), ``MULTISELECT`` token retention, and ``STABLEPERIOD`` CAS table/column
+        availability.
+
+        Args:
+            analysis_id: Target AIoT analysis UUID.
+            step_id: Optional step UUID or ``modelStepId`` to limit testing to a single step.
+        """
+        logger.info("--- TOOL USED: test_iot_step_lookups (%s, step=%s) ---", analysis_id, step_id)
+        token = await get_token(ctx)
+        async with make_client(token) as client:
+            return await simulate_step_lookups(client, analysis_id, step_id=step_id)
+
+    @mcp.tool()
+    async def audit_iot_folder_analyses(
+        folder_id: str,
+        ctx: Context,
+        model_name: str | None = None,
+        check_outputs: bool = True,
+        check_lookups: bool = False,
+        max_concurrency: int = 8,
+    ) -> dict[str, Any]:
+        """Audit every AIoT analysis in a folder for staleness, step failures, missing required params, and XML health.
+
+        Args:
+            folder_id: Viya folder UUID containing AIoT analyses.
+            model_name: Optional analysis type name filter (e.g. ``ANOMALY_ENSEMBLE``).
+            check_outputs: Validate live ``POST .../outputs`` BIRD XML on visualizing steps (default: True).
+            check_lookups: Run ``simulate_step_lookups`` on each analysis (default: False).
+            max_concurrency: Maximum concurrent analyses audited at once (default: 8).
+        """
+        logger.info("--- TOOL USED: audit_iot_folder_analyses (%s, model=%s) ---", folder_id, model_name)
+        token = await get_token(ctx)
+        async with make_client(token) as client:
+            return await audit_folder_analyses(
+                client,
+                folder_id,
+                model_name=model_name,
+                check_outputs=check_outputs,
+                check_lookups=check_lookups,
+                max_concurrency=max_concurrency,
+            )
+
+    @mcp.tool()
+    async def rerun_iot_analyses_batch(
+        ctx: Context,
+        analysis_ids: list[str] | None = None,
+        folder_id: str | None = None,
+        model_name: str | None = None,
+        only_stale: bool = True,
+        start_step: int = 1,
+        max_concurrency: int = 5,
+        timeout_minutes: int = 20,
+        verify_outputs: bool = True,
+    ) -> dict[str, Any]:
+        """Rerun multiple AIoT analyses in bounded concurrent waves, executing steps in strict model order.
+
+        Provide either ``analysis_ids`` or ``folder_id``. When ``folder_id`` is given, optionally
+        filters by ``model_name`` and ``only_stale=True``.
+
+        Args:
+            analysis_ids: Explicit list of AIoT analysis UUIDs to rerun.
+            folder_id: Viya folder UUID to discover analyses from when ``analysis_ids`` is omitted.
+            model_name: Optional analysis type name filter when discovering from ``folder_id``.
+            only_stale: When discovering from ``folder_id``, rerun only stale analyses (default: True).
+            start_step: 1-based ordered step index to start execution from (default: 1).
+            max_concurrency: Maximum analyses executing concurrently (default: 5).
+            timeout_minutes: Per-step job polling timeout in minutes (default: 20).
+            verify_outputs: Validate live ``POST .../outputs`` XML after completion (default: True).
+        """
+        logger.info(
+            "--- TOOL USED: rerun_iot_analyses_batch (ids=%s, folder=%s, only_stale=%s) ---",
+            len(analysis_ids) if analysis_ids else 0,
+            folder_id,
+            only_stale,
+        )
+        if not analysis_ids and not folder_id:
+            raise ValueError("Provide either analysis_ids or folder_id to rerun_iot_analyses_batch.")
+
+        token = await get_token(ctx)
+        async with make_client(token) as client:
+            target_ids: list[str]
+            skipped_fresh = 0
+            if analysis_ids:
+                target_ids = list(analysis_ids)
+            else:
+                assert folder_id is not None
+                audit = await audit_folder_analyses(
+                    client,
+                    folder_id,
+                    model_name=model_name,
+                    check_outputs=False,
+                    check_lookups=False,
+                    max_concurrency=max(1, max_concurrency),
+                )
+                if only_stale:
+                    target_ids = [a["id"] for a in audit["analyses"] if a["is_stale"]]
+                    skipped_fresh = audit["total"] - len(target_ids)
+                else:
+                    target_ids = [a["id"] for a in audit["analyses"]]
+
+            if not target_ids:
+                return {
+                    "total_analyses": 0,
+                    "completed_analyses": 0,
+                    "failed_analyses": 0,
+                    "ok_steps": 0,
+                    "failed_steps": 0,
+                    "xml_ok": 0,
+                    "xml_bad": 0,
+                    "skipped_fresh": skipped_fresh,
+                    "results": [],
+                }
+
+            result = await rerun_analyses_waves(
+                client,
+                target_ids,
+                start_step=start_step,
+                max_concurrency=max_concurrency,
+                poll_interval_s=3.0,
+                timeout_s=float(timeout_minutes) * 60.0,
+                verify_outputs=verify_outputs,
+            )
+            if folder_id:
+                result["folder_id"] = folder_id
+                result["skipped_fresh"] = skipped_fresh
+            return result
 
 
 

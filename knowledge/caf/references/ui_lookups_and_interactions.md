@@ -210,18 +210,44 @@ Every parameter lookup in `spec.json` (`<LookupMetadata>` in `input.xml`) uses o
 
 ---
 
-## 3. Simulating Browser UI Retention via REST (`[VERIFIED]`)
+## 3. Human-Readable UI Label Pattern & Single-Select Key Integrity (`[VERIFIED]`)
 
-Before marking a multi-step CAF complete, verify parameter retention programmatically using the exact same endpoint as `app.js`:
-1. `GET /iotAnalysis/analyses/{analysisId}` (`Accept: application/vnd.sas.iot.analysis+json`) → merge all steps' `inputParameters` and `outputParameters` into `vmap = {name: value}`.
-2. `GET /iotAnalysis/analyses/{analysisId}` (`Accept: application/vnd.sas.iot.analysis.ui+xml`) → read `<CurrentValues><Values key="..."/></CurrentValues>` for each parameter on the target step (`ISOLATION_FOREST_2`, `ISOLATION_FOREST_3`).
-3. `POST /iotAnalysis/analyses/{analysisId}/steps/{modelStepId}/inputs/{paramName}/possibleValues` with JSON body `{"values": vmap}`:
-   - For `SINGLESELECT`, `MULTISELECT`, and `DROPDOWN`: confirm every saved `CurrentValues` key is present in `{item["key"] for item in resp.json()["items"]}` (`100%` retention).
-   - For `STABLEPERIOD`: confirm `resp.json()["items"]` returns the 6 resolved metadata keys (`RESOLVEONUI=true`, non-empty `TableName`, `ValueColumnName`, `WhereCondition`).
+### Operator-Friendly UI Labels (`_clean_tags_desc`, `_enrich_asset_desc`, CAS `LABEL=`)
+Never expose raw internal asset keys (`IDCP_CH18B`) or cryptic SCADA tag codes (`CHWET_DEGC`) in Step 2/3 pickers or `STABLEPERIOD` chart axes when human descriptions exist (`QASMartStore.DEVICES.DEVICE_DESC`, `TAG_ID_DESC`):
+
+1. **Step 1 Enrichment (see `sas-anomaly` `templates/clean_tags_and_asset_desc.sas`):**
+   - Run `%_clean_tags_desc(<TAGS_TABLE>)` to strip redundant leading `<PAM_ASSET_ID> | ` prefixes from `TAG_ID_DESC` (safe fallback to `TAG_COLUMN_NM`).
+   - Run `%_enrich_asset_desc(<ASSETS_TABLE>)` to populate `PAM_ASSET_ID_DESC $160` from `QASMartStore.DEVICES.DEVICE_DESC` (ignoring `'?'`, safe fallback to `PAM_ASSET_ID`).
+   - Run `%_apply_cas_col_labels(<PLOT_TABLE>, <TAGS_TABLE>)` (`table.alterTable` + `table.save`) on **both** `STABLE_PLOT_TABLE` (Step 1 → Step 2 `STABLEPERIOD`) and `FIL_TRANSPOSE_TABLE` (Step 2 → Step 3 `Score Data`) so `STABLEPERIOD` time-series axes display engineering descriptions instead of raw tag codes.
+   - Publish `ASSET_VAR_KEY_COLUMN=PAM_ASSET_ID`, `ASSET_VAR_VALUE_COLUMN=PAM_ASSET_ID_DESC`, `TARGET_VAR_COLUMN_NAME=TAG_COLUMN_NM`, and `TARGET_VAR_VALUE_COLUMN=TAG_ID_DESC`.
+2. **Value-Only Picker Properties (`spec.json`):**
+   On `SM_ASSET_VARIABLE` (`SINGLESELECT`), `INPUTVARS` (`MULTISELECT`), `CONTEXTVARS` (`MULTISELECT`), and `TARGETVAR` (`SINGLESELECT`), set:
+   ```json
+   "properties": {
+     "show_key": "false",
+     "table_columns": "value",
+     "table_columns_headers": "Variable Label"
+   }
+   ```
+   and bind `lookup.cas_table.key_column` to the raw key (`PAM_ASSET_ID` / `TAG_COLUMN_NM`) while binding `lookup.cas_table.value_column` to `PAM_ASSET_ID_DESC` / `TAG_ID_DESC` (with `lookup.properties = {}`!). Operators see clean descriptions while SAS receives exact machine keys.
+
+### Single-Select Key Integrity (Rule 15)
+Never store comma-separated multi-asset strings (e.g., `"IDCP_CH18A,IDCP_CH18B"`) inside a `SINGLESELECT` or `DROPDOWN` parameter (`SM_ASSET_VARIABLE`, `SCORE_ASSET_VARIABLE`, `TARGETVAR`). Downstream `CASTABLE` lookups evaluate `where="PAM_ASSET_ID='IDCP_CH18A,IDCP_CH18B'"`, returning `0` rows and silently wiping `INPUTVARS`, `TARGETVAR`, and `STABLE_PERIOD` on step open!
 
 ---
 
-## 4. Advanced Corpus SpEL `#ctx` & Go-Template Patterns (`Standard/` & `Alerts/`)
+## 4. Simulating Browser UI Retention via MCP & REST (`[VERIFIED]`)
+
+Before marking a multi-step CAF complete, verify parameter retention programmatically using **`test_iot_step_lookups(analysis_id, step_id=...)`** (or the equivalent raw REST flow matching `app.js`):
+1. `GET /iotAnalysis/analyses/{analysisId}` (`Accept: application/vnd.sas.iot.analysis+json`) → merge all steps' `inputParameters` and `outputParameters` into `vmap = {name: value}`.
+2. `GET /iotAnalysis/analyses/{analysisId}` (`Accept: application/vnd.sas.iot.analysis.ui+xml`) → read `<CurrentValues><Values key="..."/></CurrentValues>` for each parameter on the target step (`ISOLATION_FOREST_2`, `ISOLATION_FOREST_3`).
+3. `POST /iotAnalysis/analyses/{analysisId}/steps/{modelStepId}/inputs/{paramName}/possibleValues` with JSON body `{"values": vmap}`:
+   - For `SINGLESELECT`, `MULTISELECT`, and `DROPDOWN`: confirm every saved `CurrentValues` key is present in `{item["key"] for item in resp.json()["items"]}` (`100%` retention) and `0` comma-separated values exist in single-select controls.
+   - For `STABLEPERIOD`: confirm `resp.json()["items"]` returns the 6 resolved metadata keys (`RESOLVEONUI=true`, non-empty `TableName`, `ValueColumnName`, `WhereCondition`) and that the referenced CAS table/column has rows.
+
+---
+
+## 5. Advanced Corpus SpEL `#ctx` & Go-Template Patterns (`Standard/` & `Alerts/`)
 
 Observed across the 14 unpacked `STANDARD` (`Standard/`) and 3 `ALERTS` (`Alerts/`) AIoT packages (`caf_registry.CTX_METHODS`):
 

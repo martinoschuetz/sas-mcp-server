@@ -4,7 +4,7 @@ A Model Context Protocol (MCP) server for executing SAS code, training AutoML pr
 
 ## Features
 
-- 256 tools across 17 selectable tiers (140 in tiers 0–11 from upstream `sassoftware/sas-mcp-server`, 116 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya
+- 265 tools across 17 selectable tiers (143 in tiers 0–11, 122 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya, plus 9 domain skill playbooks (`knowledge/`)
 - Interactive views (MCP Apps) for data, SAS logs, glossary editing and scoring a decision in clients that render them — Claude, ChatGPT, Microsoft 365 Copilot, VS Code, Cursor
 - Prompt Templates for improving your SAS Code
 - OAuth2 authentication with PKCE flow

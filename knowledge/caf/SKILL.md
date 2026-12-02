@@ -3,9 +3,9 @@ name: sas-caf
 description: >-
   Domain playbook for authoring, validating, deploying, testing, and troubleshooting SAS Analytics for IoT (AIoT) Custom Analysis Framework (CAF) analysis types via the sas-viya-mcp server. Use whenever building or editing CAF packages (spec.json, input.xml, steps/*.sas, *_vaoutput.template, .zip), configuring UI controls and dynamic lookups (DROPDOWN, SINGLESELECT, MULTISELECT, STABLEPERIOD, NUMERICSTEPPER, RESTAPI, CASTABLE, RESOLVEONUI), writing SpEL #ctx <Interactions>, promoting CAS output tables in QASAnlOut, tokenizing Visual Analytics BIRD XML reports ({{.TOKEN}}), injecting analysis types into AIoT Analysis Types, or debugging blank UI parameters, empty pickers, or silent VA report failures.
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   source: >-
-    Tier 15 CAF MCP tools (caf.py, caf_helpers.py, caf_registry.py), sas-mcp-server v1.20.2 AIoT/Launcher/Folder tools, 38 deployed AIoT models (14 STANDARD + 3 ALERTS + CUSTOM corpus including SVDD_ASSET, ISOLATION_FOREST, MTS), AIoT React UI client bundle analysis (app.js & 4983.bundle.js), and live SAS Viya 2026 execution verification.
+    Tier 15 CAF MCP tools (caf.py, caf_helpers.py, caf_registry.py), Tier 12 AIoT QA & wave-rerun tools (iot.py, iot_caf_qa_helpers.py), Tier 3 VA render QA (reports.py), 38+ deployed AIoT models (14 STANDARD + 3 ALERTS + CUSTOM anomaly/FQA corpus), AIoT React UI client bundle analysis (app.js & 4983.bundle.js), and live SAS Viya 2026.08 execution verification.
   mcp_server: sas-viya-mcp
 ---
 
@@ -33,7 +33,9 @@ Start by reading [`mcp_execution_rules.md`](mcp_execution_rules.md) — almost e
 10. **`?token` First-Occurrence Substitution Trap:** `?g_cas`, `?analysisID`, `?g_metadata`, `?limit`, `?append`, and `?filter` are replaced **once** at their very first occurrence in `<Code>` — **including inside `/* comments */`**. Never mention them in header comments.
 11. **Deploying & Updating Analysis Types:** `create_analysis_type` (`POST`) creates an inactive type; call `set_analysis_type_state(name, 'active')` to expose it in AIoT Analysis Types. Models with existing instances return `HTTP 423 Locked` on `DELETE`; update in-place via `update_analysis_type` (`PUT` with `If-Match: <ETag>`) and increment `revision_no` when adding/removing steps.
 12. **Visual Analytics BIRD XML Hardening (Rule 11):** Omit `autoInteractionMode="oneWayFilter"` on `graphType="custom"` objects (wire explicit `<Interaction type="filter">` rules + dynamic `first` `<Prompt>` defaults), reset `<SASReportState><View/></SASReportState>`, use continuous `<SeriesPlot>` + `<TimeOpts>` instead of discrete `<LineChart>`, stay under the `250,000`-cell `sas-report-data` limit (`maxRows="250000" maxRowsBehavior="truncate"`, `detail="false"`), and drive high-frequency score charts from a 1-row/timestamp series table rather than $p\times$ transposed rows.
-13. **Mandatory Live Smoke Test Before Done:** Create a test instance (`create_iot_analysis_tool`), set step parameters (`update_analysis_step_parameters_tool` — sends target step as `steps[0]`), run every step (`run_analysis_step_and_wait_tool`), verify **`0` `ERROR:` lines** (`get_iot_analysis_step_log_tool`), check CAS tables (`get_castable_data`), and verify `/possibleValues` UI retention.
+13. **Mandatory Live Smoke Test Before Done:** Create/run a test instance (`create_iot_analysis_tool`, `update_analysis_step_parameters_tool`, `run_analysis_step_and_wait_tool`), confirm **`0` `ERROR:` lines** (`get_iot_analysis_step_log_tool`), check CAS tables (`get_castable_data`), and run live QA via `test_iot_step_lookups`, `inspect_iot_step_output`, and `verify_iot_step_rendering`.
+14. **Never Use `&amp;`, `&lt;`, `&gt;`, or `&quot;` in `*_vaoutput.template` Labels/Titles/Attributes (Rule 14):** AIoT's Go backend entity-decodes `outputValue` on `POST .../outputs` (`HTTP 200` with raw `&`), breaking BIRD XML parsing (`PUT .../content` fails `HTTP 400 errorCode 10759`) and causing VA to show `"Insufficient information to fulfill the request."` with console errors and `0` `/reportData/` requests! Use plain text (`and`, `lt`, `gt`); only `&apos;` inside `<Expression>` is safe.
+15. **Single-Select Key Integrity, `errorCode 76250` Backfill & Post-Update Stale-Analysis Lifecycle (Rule 15):** Never save comma-separated asset strings in `SINGLESELECT`/`DROPDOWN` controls (silently wipes downstream lookups); rely on `update_analysis_step_parameters_tool` backfill when model upgrades add `required: true` params (`HTTP 400 errorCode 76250`); and after any active model update, run `audit_iot_folder_analyses` + `rerun_iot_analyses_batch` so zero analyses show `"The analysis type has been modified after the analysis was run."`.
 
 ---
 
@@ -44,15 +46,17 @@ Start by reading [`mcp_execution_rules.md`](mcp_execution_rules.md) — almost e
 | Learn CAF XML / JSON schema & controls | `describe_caf_schema` (`topic='overview'\|'parameters'\|'lookups'\|'interactions'\|'tokens'\|'gotchas'`, `control='STABLEPERIOD'`) |
 | Inspect deployed or local `.zip` CAF models | `list_analysis_types`, `get_analysis_type`, `export_analysis_type`, `read_local_analysis_type_package`, `list_analysis_type_lookups`, `get_analysis_type_steps` |
 | Author & statically validate CAF contracts | `build_output_contract`, `templatize_va_report`, `validate_analysis_type_spec` |
-| Deploy, update, activate, or retire a type | `create_analysis_type`, `update_analysis_type`, `set_analysis_type_state`, `delete_analysis_type` |
+| Deploy, update, activate, or retire a type | `deploy_local_analysis_type_package`, `create_analysis_type`, `update_analysis_type`, `set_analysis_type_state`, `delete_analysis_type` |
 | End-to-end live execution & log verification | `create_iot_analysis_tool`, `update_analysis_step_parameters_tool`, `run_analysis_step_and_wait_tool`, `get_iot_analysis_step_log_tool`, `get_castable_data`, `delete_iot_analysis_tool` |
-| Search CAF knowledge topics & templates | `list_knowledge_domains`, `read_knowledge_topic(domain="caf", ...)`, `search_knowledge(domain="caf", ...)` |
+| Live lookup retention, output XML & VA render QA | `test_iot_step_lookups`, `inspect_iot_step_output`, `verify_iot_step_rendering`, `verify_report_rendering` |
+| Folder-wide staleness audit & bounded wave rerun | `audit_iot_folder_analyses`, `rerun_iot_analyses_batch` |
+| Search CAF, Anomaly & VA knowledge domains | `list_knowledge_domains`, `read_knowledge_topic(domain="caf"\|"anomaly"\|"va", ...)`, `search_knowledge(domain="caf", ...)` |
 
 ---
 
 ## Topic References & Templates (Load on Demand)
 
-- [`mcp_execution_rules.md`](mcp_execution_rules.md): Full 12-section authoring, deployment, UI, and runtime execution rules (`[VERIFIED]` / `[DOC]`).
+- [`mcp_execution_rules.md`](mcp_execution_rules.md): Full 14-section authoring, deployment, UI, entity-safety (Rule 14), lifecycle (Rule 15), and runtime execution rules (`[VERIFIED]` / `[DOC]`).
 - [`references/aiot_platform_and_etl.md`](references/aiot_platform_and_etl.md): AIoT platform architecture ("3 Ds" & Common Attribute mapping), `QASMartStore` star schema, batch `%afi_dataload` guardrails & parameter reference, Data Selection domain metadata & REST lifecycle, Launchers (`%qas_makelauncher` & `v1.20.2+` MCP guardrails), `IoTProjects` vs. `@myFolder` folder ACL rules, `Stability Monitoring`, and 4-layer Predictive Maintenance + Survival RUL workflow.
 - [`references/anomaly_caf_design_and_patterns.md`](references/anomaly_caf_design_and_patterns.md): Production anomaly CAF design (`SVDD_ASSET`, `ISOLATION_FOREST`, `MTS_SIMPLE`, `MTS`), `VARSCREEN` elapsed-time/constant filtering, frozen `STDSTAT` & `THRESH_*`/`DMAX_*` graded severity, ridge-stabilized MTS, Wenig `MAX_AFTER` vs. `CoMuT`, and live-profiled SAS/CAS + VA performance patterns.
 - [`references/ui_lookups_and_interactions.md`](references/ui_lookups_and_interactions.md): Browser client mechanics (`app.js` & `4983.bundle.js`), `RESOLVEONUI` behavior per control type, Go templates in lookups, and SpEL `#ctx` cascade & `Standard/`/`Alerts/` patterns.

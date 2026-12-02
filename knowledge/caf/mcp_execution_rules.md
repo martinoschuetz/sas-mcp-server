@@ -16,6 +16,8 @@ A CAF package is uniquely unforgiving: almost every defect imports cleanly (`HTT
 4. **Never write `?g_cas`, `?analysisID`, `?g_metadata`, `?limit`, `?append`, or `?filter` in comments.** The AIoT mid-tier substitutes each `?token` **once, at its first occurrence in `<Code>` — including inside `/* ... */` comments**. → See §9. **[VERIFIED]**
 5. **Tokenize BOTH `DataSource/@label` and `CasResource/@table` in BIRD XML templates, and ensure every `{{.TOKEN}}` has a producer.** Use `templatize_va_report` + `build_output_contract` + `validate_analysis_type_spec` (`0` blocking errors required). → See §3 & §5. **[VERIFIED]**
 6. **Quote comma-separated multi-select and multi-period values with `%superq` / `%nrbquote`.** Both `MULTISELECT` tags and `STABLEPERIOD` multi-window strings (`W1,W2,W3`) contain literal commas. Unquoted `%scan(&G_PARAM., &i.)` splits on commas as macro argument delimiters! → See §8. **[VERIFIED]**
+7. **Never put `&amp;`, `&lt;`, `&gt;`, or `&quot;` in `*_vaoutput.template` labels/titles/attributes (Rule 14).** AIoT's Go backend entity-decodes `outputValue` on `POST .../outputs`, breaking XML parsing (`HTTP 400 errorCode 10759`) and showing `"Insufficient information to fulfill the request."` with `0` `/reportData/` requests! → See §13. **[VERIFIED]**
+8. **Enforce Single-Select Key Integrity, `errorCode 76250` Backfill & Post-Update Stale Reruns (Rule 15).** Never store comma-separated strings in `SINGLESELECT`/`DROPDOWN`, let `update_analysis_step_parameters_tool` backfill newly required defaults, and run `audit_iot_folder_analyses` + `rerun_iot_analyses_batch` after every active model update. → See §14. **[VERIFIED]**
 
 ---
 
@@ -186,12 +188,34 @@ The AIoT mid-tier performs a single-pass, first-occurrence string replacement on
    `POST /iotAnalysis/analyses/{id}/steps/{stepId}/jobs` returns a step summary (`id == stepId`) whose actual compute job URI is in `links[rel='job']` (`/jobExecution/jobs/{uuid}` — handled automatically by `run_analysis_step_and_wait_tool`). Before declaring any CAF work complete:
    - Run every step end-to-end (`run_analysis_step_and_wait_tool`).
    - Inspect both the compute JSON log and redirected `*.log.txt` (`get_iot_analysis_step_log_tool`), confirming **`0` `ERROR:` lines** (note: AIoT's standard Step 1 `%anl_getstab_attributes` may emit benign `errorCode 5710` warning on `PAM_UNIQUE_ID` drop list, while actual `ERROR:` lines in SAS compute must be `0`).
-   - Verify all `outputParameters` CAS tables exist and contain expected row counts (`get_castable_data`), and verify `POST .../inputs/{param}/possibleValues` retains `100%` of saved `CurrentValues`. **[VERIFIED]**
+   - Verify all `outputParameters` CAS tables exist and contain expected row counts (`get_castable_data`), and run live QA via `test_iot_step_lookups`, `inspect_iot_step_output`, and `verify_iot_step_rendering` (`status == "pass"` across all sections). **[VERIFIED]**
 
 ---
 
-## 13. References
+## 13. Rule 14 — No `&amp;` / `&lt;` / `&gt;` / `&quot;` in `*_vaoutput.template`
+
+1. **Exact Failure Signature:** When `POST /iotAnalysis/analyses/{id}/steps/{stepId}/outputs` renders `<STEP_ID>_vaoutput.template`, AIoT's Go backend entity-decodes XML entities inside `outputValue` after Go template substitution (`label="Alert Triage &amp; Diagnosis"` → `label="Alert Triage & Diagnosis"`): **[VERIFIED]**
+   - `POST .../outputs` still returns **`HTTP 200`** with raw `&`, `<`, `>`, or `"` inside XML attributes/text.
+   - `PUT /reports/reports/{id}/content` rejects the corrupted payload with **`HTTP 400 errorCode 10759`** (`xml.etree.ElementTree.ParseError`).
+   - The AIoT Visual Analytics viewer displays **`"Insufficient information to fulfill the request."`** with browser console XML errors and **`0` `/reportData/` requests**.
+2. **Non-Negotiable Rule:** Never use `&amp;`, `&lt;`, `&gt;`, or `&quot;` anywhere in `*_vaoutput.template` labels, titles, descriptions, or attributes (use plain words: `and`, `lt`, `gt`, or omit quotes). Only `&apos;` inside `<Expression>` unescapes safely to `'`.
+3. **Two-Layer Guard:** `validate_analysis_type_spec` (`va_template_unsafe_entity` + `va_template_simulated_parse`) blocks unsafe entities before deployment (`deploy_local_analysis_type_package`), and `inspect_iot_step_output` + `verify_iot_step_rendering` verify the live hydrated XML and rendered SVGs across every section. → See `references/va_output_templates.md` §5 and `sas-va` (`references/bird_xml_hardening.md`). **[VERIFIED]**
+
+---
+
+## 14. Rule 15 — Single-Select Key Integrity, `errorCode 76250` Backfill & Post-Update Stale-Analysis Lifecycle
+
+1. **Single-Select Key Integrity:** Never store comma-separated multi-asset strings (e.g., `"IDCP_CH18A,IDCP_CH18B"`) inside a `SINGLESELECT` or `DROPDOWN` parameter (`SM_ASSET_VARIABLE`, `SCORE_ASSET_VARIABLE`, `TARGETVAR`). Downstream `CASTABLE` lookups interpolate `where="PAM_ASSET_ID='IDCP_CH18A,IDCP_CH18B'"` — returning `0` rows and silently wiping `INPUTVARS`, `TARGETVAR`, and `STABLE_PERIOD` on step open! Both `update_analysis_step_parameters_tool` (`strict_single_select=True`) and `test_iot_step_lookups` enforce this invariant. **[VERIFIED]**
+2. **Required-Parameter Backfill on Model Upgrades (`HTTP 400 errorCode 76250`):** When an upgraded CAF adds a new `required: true` parameter to an existing step, calling `PUT /iotAnalysis/analyses/{id}` on older instances fails with `HTTP 400 errorCode 76250` (*"One or more required input parameter is missing"*). `update_analysis_step_parameters_tool` (`backfill_required_defaults=True`) automatically reads the model's `ui+xml`, backfills missing required parameters from `<DefaultValues>`, and retries the `PUT` cleanly. **[VERIFIED]**
+3. **Post-Update Stale-Analysis Rerun Lifecycle:** Updating an active analysis type via `deploy_local_analysis_type_package` / `update_analysis_type` advances `model.modifiedTimeStamp` ahead of every existing analysis's `modifiedTimeStamp`, triggering the UI warning banner `"The analysis type has been modified after the analysis was run."` on every instance. Always complete every active model rollout with: **[VERIFIED]**
+   - `audit_iot_folder_analyses(folder_id="<uuid>", check_outputs=True, check_lookups=True)` to inventory stale/unhealthy analyses.
+   - `rerun_iot_analyses_batch(folder_id="<uuid>", only_stale=True, start_step=1, max_concurrency=5, verify_outputs=True)` to rerun `Step 1 → N` in strict model step order and confirm `0` stale analyses, `0` log errors, and valid live output XML across the folder.
+
+---
+
+## 15. References
 
 - Deep-dive topics in this domain: `references/aiot_platform_and_etl.md`, `references/anomaly_caf_design_and_patterns.md`, `references/ui_lookups_and_interactions.md`, `references/sas_cas_plumbing.md`, `references/va_output_templates.md`, `references/troubleshooting.md`, `references/case_study_isolation_forest.md`.
+- Companion skills: `sas-anomaly` (`read_knowledge_topic(domain="anomaly", topic="SKILL")`) and `sas-va` (`read_knowledge_topic(domain="va", topic="SKILL")`).
 - Boilerplate templates: `templates/build_package.py`, `templates/gen2_single_step_skeleton.sas`, `templates/multistep_stableperiod_time_filter.sas`.
 - Official SAS Docs: [Working with Custom Analysis Types](https://go.documentation.sas.com/doc/en/aniotcdc/default/aniotcat/titlepage.htm) | [SpEL Reference](https://docs.spring.io/spring-framework/reference/core/expressions.html) | [Go `text/template`](https://pkg.go.dev/text/template).
