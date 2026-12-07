@@ -9,7 +9,12 @@ from typing import Annotated, Any
 from fastmcp import Context, FastMCP
 from pydantic import BeforeValidator
 
-from ..helpers import report_authoring_helpers, report_authoring_registry, report_export_helpers
+from ..helpers import (
+    report_authoring_helpers,
+    report_authoring_registry,
+    report_chart_helpers,
+    report_export_helpers,
+)
 from ..viya_client import contains_filter, get_json, get_paged_items, logger, return_items
 from ._common import coerce_json_dict, coerce_json_list, coerce_str_or_json_list, make_session_helpers
 
@@ -350,6 +355,51 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         """
         async with viya_session("get_report_outline", ctx) as client:
             return await report_authoring_helpers.execute_outline(report_id, client)
+
+    @mcp.tool()
+    async def show_report_object(
+        report_id: str,
+        ctx: Context,
+        report_object: str | None = None,
+        chart_type: str | None = None,
+        max_rows: int = report_chart_helpers.DEFAULT_MAX_ROWS,
+    ) -> dict[str, Any]:
+        """Show one Visual Analytics report object (a chart, KPI or table) inline in the chat.
+
+        In hosts that render MCP Apps (SAS RAM chat, Claude, VS Code) the result
+        is drawn as an interactive chart, with tooltips, a switch between chart
+        types, a table view and an "Open in VA" link. If the person clicks a mark,
+        the selection is passed back as context. Other hosts get the same data as
+        JSON. Use this tool to show a chart; use ``export_report`` to get a file.
+
+        The tool reads the object's aggregated data (the values VA shows, through
+        the CSV export) and its chart type from the report definition. If
+        ``report_object`` is missing or ambiguous, it returns
+        ``status: "choose_object"`` with the candidates.
+
+        Args:
+            report_id: ID of the report (``list_reports``).
+            report_object: The object's label, as shown in VA or listed by
+                ``get_report_outline``, or its ``ve*`` name. A unique partial label
+                also works. Omit it if the report has a single chart.
+            chart_type: Override the chart kind: bar, hbar, line, pie, scatter,
+                kpi or table. By default the tool uses VA's own kind, or infers
+                one from the data.
+            max_rows: Maximum number of data rows to return (default 300, at most 5000).
+
+        Returns ``{"status": "ok", "chart": {kind, category, group, measures},
+        "columns", "rows", "truncated", "open_url", ...}``. The status is
+        ``choose_object`` when the object needs naming, and ``not_found`` or
+        ``data_failed`` on errors. When summarising, describe the data in words;
+        do not repeat the rows.
+        """
+        error = report_chart_helpers.validate_show(chart_type, max_rows)
+        if error is not None:
+            return error
+        async with viya_session("show_report_object", ctx) as client:
+            return await report_chart_helpers.execute_show(
+                report_id, report_object, client, chart_type=chart_type, max_rows=max_rows
+            )
 
     @mcp.tool()
     async def copy_report(

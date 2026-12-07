@@ -590,7 +590,7 @@ async def test_batch_job_workflow(integration_mcp_server):
 
 
 async def test_report_workflow(integration_mcp_server):
-    """list_reports → get_report → export_report"""
+    """list_reports → get_report → export_report → show_report_object"""
     async with Client(integration_mcp_server) as client:
         reports = (await client.call_tool("list_reports", {"limit": 5})).data
         assert isinstance(reports, list)
@@ -647,6 +647,21 @@ async def test_report_workflow(integration_mcp_server):
             },
         )
         assert _embedded_file_bytes(package) > 0
+
+        # show_report_object: with no object named it either resolves the
+        # report's only chart or lists the candidates; picking the first
+        # candidate must then give chart data or a structured data error.
+        shown = (await client.call_tool("show_report_object", {"report_id": report_id})).data
+        assert shown["status"] in ("ok", "choose_object", "data_failed"), shown
+        if shown["status"] == "choose_object" and shown["objects"]:
+            first = shown["objects"][0]["name"]
+            shown = (
+                await client.call_tool("show_report_object", {"report_id": report_id, "report_object": first})
+            ).data
+            assert shown["status"] in ("ok", "data_failed"), shown
+        if shown["status"] == "ok":
+            assert shown["chart"]["kind"] in ("bar", "hbar", "line", "pie", "scatter", "kpi", "table")
+            assert shown["columns"] and isinstance(shown["rows"], list)
 
 
 async def test_report_authoring_workflow(integration_mcp_server):
@@ -1735,6 +1750,7 @@ TOOL_COVERAGE = {
     "list_reports": "test_report_workflow",
     "get_report": "test_report_workflow",
     "export_report": "test_report_workflow",
+    "show_report_object": "test_report_workflow",
     "describe_report_objects": "test_report_authoring_workflow",
     "create_report": "test_report_authoring_workflow",
     "apply_report_operations": "test_report_authoring_workflow",

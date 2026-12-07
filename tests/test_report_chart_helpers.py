@@ -1,0 +1,268 @@
+# Copyright © 2025, SAS Institute Inc., Cary, NC, USA.  All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for the report_chart helpers behind ``show_report_object``.
+
+The helpers do the object lookup, CSV parsing, column roles and chart-kind
+choice. ``execute_show`` is tested with a mock client that serves the report
+content, the report metadata and the CSV export by URL.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from sas_mcp_server.helpers import report_chart_helpers as rc
+
+CONTENT = {
+    "view": {
+        "sections": [
+            {
+                "name": "vi1",
+                "label": "Overview",
+                "body": {
+                    "mediaContainerList": [
+                        {"@element": "Visual", "ref": "ve10"},
+                        {"@element": "Visual", "ref": "ve11"},
+                        {"@element": "Visual", "ref": "ve12"},
+                    ]
+                },
+            },
+            {
+                "name": "vi2",
+                "label": "Trend",
+                "body": {"mediaContainerList": [{"@element": "Visual", "ref": "ve20"}]},
+            },
+        ]
+    },
+    "visualElements": [
+        {"@element": "Graph", "name": "ve10", "labelAttribute": "Bar - Origin 1"},
+        {"@element": "Text", "name": "ve11", "labelAttribute": "Text 1"},
+        {
+            "@element": "Graph",
+            "name": "ve12",
+            "labelAttribute": "Sales by region",
+            "editorProperties": [{"key": "graphType", "value": "pie"}, {"key": "lineThickness", "value": "2"}],
+        },
+        {"@element": "Graph", "name": "ve20", "labelAttribute": "Monthly sales"},
+    ],
+}
+
+
+def _objects():
+    from sas_mcp_server.helpers.report_authoring_helpers import reduce_content_outline
+
+    return rc.flatten_objects(reduce_content_outline(CONTENT))
+
+
+# --- finding the object --------------------------------------------------------
+
+
+def test_flatten_carries_the_page_label():
+    objs = {o["name"]: o for o in _objects()}
+    assert objs["ve10"]["page"] == "Overview"
+    assert objs["ve20"]["page"] == "Trend"
+
+
+def test_find_by_exact_label_name_and_case():
+    objs = _objects()
+    assert rc.find_object(objs, "Sales by region")["object"]["name"] == "ve12"
+    assert rc.find_object(objs, "ve20")["object"]["label"] == "Monthly sales"
+    assert rc.find_object(objs, "  sales BY region ")["object"]["name"] == "ve12"
+
+
+def test_find_by_unique_partial_label():
+    assert rc.find_object(_objects(), "monthly")["object"]["name"] == "ve20"
+
+
+def test_ambiguous_or_missing_ref_lists_chartable_candidates():
+    objs = _objects()
+    many = rc.find_object(objs, "sales")
+    assert many["status"] == "choose_object"
+    assert {o["name"] for o in many["objects"]} == {"ve12", "ve20"}
+    none = rc.find_object(objs, "nope")
+    assert none["status"] == "choose_object"
+    assert "ve11" not in {o["name"] for o in none["objects"]}, "text objects carry no data"
+
+
+def test_no_ref_picks_the_only_chart_or_asks():
+    only = [{"name": "ve1", "label": "Chart", "type": "Graph"}, {"name": "ve2", "label": "T", "type": "Text"}]
+    assert rc.find_object(only, None)["object"]["name"] == "ve1"
+    assert rc.find_object(_objects(), "")["status"] == "choose_object"
+
+
+# --- the kind VA uses --------------------------------------------------------------
+
+
+def test_va_kind_reads_type_properties_not_style_keys():
+    assert rc.va_kind(rc.find_element(CONTENT, "ve12")) == "pie"
+    style_only = {"@element": "Graph", "lineThickness": "2", "barWidth": "4"}
+    assert rc.va_kind(style_only) is None
+
+
+def test_va_kind_falls_back_to_the_default_label():
+    assert rc.va_kind(rc.find_element(CONTENT, "ve10"), "Bar - Origin 1") == "bar"
+    assert rc.va_kind({"@element": "Graph"}, "Line - Date 1") == "line"
+    assert rc.va_kind({"@element": "Graph"}, "Monthly sales") is None
+
+
+def test_va_kind_tables():
+    assert rc.va_kind({"@element": "Table"}) == "table"
+    assert rc.va_kind({"@element": "Crosstab"}) == "table"
+
+
+def test_va_kind_ignores_data_names():
+    element = {"@element": "Graph", "data": "Line", "labelAttribute": "x"}
+    assert rc.va_kind(element) is None
+
+
+# --- parsing ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("1,234.5", 1234.5), ("$12", 12.0), ("45%", 45.0), ("(3.2)", -3.2), ("-7", -7.0), (" 8 ", 8.0)],
+)
+def test_parse_number_formats(text, value):
+    assert rc.parse_number(text) == value
+
+
+@pytest.mark.parametrize("text", ["", "  ", "Asia", "2024-01", "nan", "inf", None])
+def test_parse_number_rejects(text):
+    assert rc.parse_number(text) is None
+
+
+def test_parse_csv_strips_bom_blank_lines_and_dedupes_names():
+    header, body = rc.parse_csv('﻿Region,Sales,Sales\r\nAsia,"1,000",3\r\n\r\nEurope,5\r\n')
+    assert header == ["Region", "Sales", "Sales (2)"]
+    assert body == [["Asia", "1,000", "3"], ["Europe", "5", ""]]
+
+
+def test_parse_csv_empty():
+    assert rc.parse_csv("") == ([], [])
+
+
+# --- roles and kind --------------------------------------------------------------
+
+
+def _shape(csv_text, **kw):
+    header, body = rc.parse_csv(csv_text)
+    return rc.build_chart(header, body, hint=kw.get("hint"), requested=kw.get("requested"))
+
+
+def test_bar_from_category_and_measures():
+    chart = _shape("Region,Sales,Profit\nAsia,10,2\nEurope,20,3\n")
+    assert chart["kind"] == "bar" and chart["kind_source"] == "inferred"
+    assert chart["category"] == "Region" and chart["measures"] == ["Sales", "Profit"]
+
+
+def test_line_from_date_like_category():
+    chart = _shape("Month,Sales\n2024-01,1\n2024-02,2\n2024-03,3\n2024-04,4\n")
+    assert chart["kind"] == "line"
+
+
+def test_kpi_from_a_single_measure_row():
+    assert _shape("Revenue\n1234\n")["kind"] == "kpi"
+
+
+def test_scatter_from_two_measures_and_no_category():
+    assert _shape("x,y\n1,2\n3,4\n")["kind"] == "scatter"
+
+
+def test_group_column_splits_series():
+    chart = _shape("Region,Product,Sales\nAsia,A,1\nAsia,B,2\n")
+    assert chart["category"] == "Region" and chart["group"] == "Product"
+
+
+def test_text_only_data_is_a_table_even_with_a_hint():
+    chart = _shape("Name,Comment\na,b\n", hint="bar")
+    assert chart["kind"] == "table"
+
+
+def test_hint_beats_inference_and_request_beats_hint():
+    assert _shape("Region,Sales\nAsia,1\n", hint="pie")["kind"] == "pie"
+    chart = _shape("Region,Sales\nAsia,1\n", hint="pie", requested="hbar")
+    assert chart["kind"] == "hbar" and chart["kind_source"] == "requested"
+
+
+def test_scatter_hint_without_two_measures_falls_back():
+    assert _shape("Region,Sales\nAsia,1\nEurope,2\n", hint="scatter")["kind"] == "bar"
+
+
+def test_records_parse_measures_and_keep_categories():
+    header, body = rc.parse_csv('Region,Sales\nAsia,"1,000"\nEurope,\n')
+    types = rc.classify_columns(header, body)
+    assert rc.rows_as_records(header, body, types) == [
+        {"Region": "Asia", "Sales": 1000.0},
+        {"Region": "Europe", "Sales": None},
+    ]
+
+
+def test_validate_show():
+    assert rc.validate_show(None, 300) is None
+    assert rc.validate_show("donut", 300)["status"] == "invalid_request"
+    assert rc.validate_show("bar", 0)["status"] == "invalid_request"
+    assert rc.validate_show("bar", rc.MAX_ROWS_LIMIT + 1)["status"] == "invalid_request"
+
+
+# --- execute_show with a mock client ---------------------------------------------
+
+
+def _resp(status=200, json_body=None, text=""):
+    r = MagicMock()
+    r.status_code = status
+    r.json.return_value = json_body
+    r.text = text
+    return r
+
+
+def _client(csv_text="Region,Sales\nAsia,10\nEurope,20\nAmericas,5\n", content=CONTENT, csv_status=200):
+    client = AsyncMock()
+
+    async def get(url, **kwargs):
+        if url.endswith("/content"):
+            return _resp(200, content) if content is not None else _resp(404)
+        if "/visualAnalytics/reports/" in url and url.endswith("/csv"):
+            client.export_params = kwargs.get("params")
+            return _resp(csv_status, text=csv_text if csv_status < 400 else "boom")
+        return _resp(200, {"name": "Retail"})
+
+    client.get.side_effect = get
+    return client
+
+
+async def test_execute_show_happy_path():
+    client = _client()
+    out = await rc.execute_show("r1", "Sales by region", client)
+    assert out["status"] == "ok"
+    assert client.export_params == {"reportObject": "Sales by region"}
+    assert out["report_name"] == "Retail"
+    assert out["object"] == {"name": "ve12", "label": "Sales by region", "type": "Graph", "page": "Overview"}
+    assert out["va_kind"] == "pie" and out["chart"]["kind"] == "pie"
+    assert out["rows"][0] == {"Region": "Asia", "Sales": 10.0}
+    assert out["truncated"] is False
+    assert out["open_url"].endswith("reportUri=/reports/reports/r1")
+
+
+async def test_execute_show_caps_rows():
+    out = await rc.execute_show("r1", "ve12", _client(), max_rows=2)
+    assert out["row_count"] == 2 and out["total_rows"] == 3 and out["truncated"] is True
+
+
+async def test_execute_show_lists_candidates():
+    out = await rc.execute_show("r1", None, _client())
+    assert out["status"] == "choose_object" and out["report_name"] == "Retail"
+    assert out["open_url"]
+
+
+async def test_execute_show_not_found():
+    out = await rc.execute_show("missing", "x", _client(content=None))
+    assert out["status"] == "not_found"
+
+
+async def test_execute_show_export_failure_is_structured():
+    out = await rc.execute_show("r1", "ve12", _client(csv_status=500))
+    assert out["status"] == "data_failed"
+    assert out["http_status"] == 500 and "Open the report in VA" in out["message"]

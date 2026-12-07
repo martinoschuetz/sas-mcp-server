@@ -84,6 +84,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_report_outline",
         "describe_report_objects",
         "export_report",
+        "show_report_object",
         # Tier 4 — Batch Jobs & Async Execution
         "list_jobs",
         "get_job_status",
