@@ -4,7 +4,7 @@ A Model Context Protocol (MCP) server for executing SAS code, training AutoML pr
 
 ## Features
 
-- 265 tools across 17 selectable tiers (143 in tiers 0–11, 122 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya, plus 9 domain skill playbooks (`knowledge/`)
+- 266 tools across 17 selectable tiers (143 in tiers 0–11, 123 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya, plus 9 domain skill playbooks (`knowledge/`)
 - Interactive views (MCP Apps) for data, SAS logs, glossary editing and scoring a decision in clients that render them — Claude, ChatGPT, Microsoft 365 Copilot, VS Code, Cursor
 - Prompt Templates for improving your SAS Code
 - OAuth2 authentication with PKCE flow
@@ -185,7 +185,7 @@ MCP_TIERS=0-3 uv run app
 
 ### Read-only mode
 
-Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 123 of the 265 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
+Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 123 of the 266 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
 
 This is a filter over the tiers, not a tier of its own — the read/write split cuts across every tier (Tier 3 has both `get_report` and `delete_report`). The two settings compose:
 
@@ -334,6 +334,8 @@ The headings below match the numbered **tiers** above, so `MCP_TIERS` maps direc
 - **get_report_outline**: Read a report's structure back — pages → objects with the handles the other tools need (object `name` for placement/`updateObject` targets, `label` for `export_report`, page `label` for page placement).
 - **copy_report**: Copy a report to a new one (optionally renaming/refoldering). Pairs with a `changeData` operation for the copy-and-replace pattern.
 - **delete_report**: Delete a report and its content.
+- **verify_report_rendering**: Render all (or selected) report sections via a single `perSection` `/reportImages/jobs` request, index each section's SVG by `sectionIndex`, and scan each SVG independently for VA error banners (`Insufficient information`, `Cannot display`, `Unable to`, `No data`, `Could not`).
+- **get_report_xml** / **put_report_xml**: Fetch raw BIRD XML with ETag or upload XML-validated BIRD XML with `If-Match`.
 
 #### Tier 4 — Batch Jobs & Async Execution
 - **submit_batch_job**: Submit a SAS job for async execution. The result adds `token_lifetime`, which says when the access token expires and how many seconds it has left. Before submitting, the stdio server renews a token with less than 30 minutes left, or less than `expected_runtime_minutes` when the call gives it. It warns when the token may still run out before the job ends. In HTTP mode the MCP client owns the token, so the result reports its lifetime and does not renew it
@@ -471,7 +473,7 @@ The steps after a model is trained: register it, keep it in a project, make it t
 #### Tier 12 — IoT & FQA (Field Quality Analytics)
 - **Data Selections, Launchers & Filter Picklists**: Tools to list, get, create standalone (`filterCriteria`), copy, combine, update, delete, and launch data selections (`CAS`, `VA`, `SASStudio`, `ModelStudio`, `CSV`), manage cohort launchers (`list_launchers_tool`, `get_launcher_details_tool`, `delete_launcher_tool`), and inspect UI filter attributes and picklist values (`list_data_selection_attributes_tool`, `get_filter_attribute_values_tool`).
 - **Analyses & Single-Call FQA Workflows**: Tools to list (with full-collection filtering/paging), get, create, run, update step parameters, copy, and delete IoT and FQA analyses across all 14 `STANDARD` and 3 `ALERTS` types, plus composite CAS/FQA tools (`run_fqa_preflight_checks_tool`, `triage_emerging_issue_runs_tool`, `inspect_emerging_issue_alert_context_tool`, `screen_common_cause_candidates_tool`, `evaluate_subpopulation_lift_and_coverage_tool`, `synthesize_root_cause_data_selection_tool`, and `fqa_template_*`).
-- **Projects & Folders**: Tools to list, create, and delete IoT projects and SAS Content folders (including `@myFolder`, recursive folder deletion, and `add_folder_member_tool` / `remove_folder_member_tool`).
+- **Projects & Folders**: Tools to list, create, and delete IoT projects and SAS Content folders (including `@myFolder`, recursive folder deletion, `add_folder_member_tool` with AIoT ICU folder guardrails, `move_folder_member_tool` via `GET` + ETag + `PUT`, and `remove_folder_member_tool`), plus `audit_iot_folder_analyses` (including `iot-analysis-api-icu.*` broken folder-member detection).
 - **Forecasting & Models**: Tools to list, create, run, plot, and compare SAS Visual Forecasting data definitions, filters, and pipeline results alongside IoT model definitions.
 
 Authoring and investigation rules for agents are in the `sas-fqa` (`knowledge/fqa/`) and `sas-forecasting` (`knowledge/forecasting/`) skills.
@@ -501,7 +503,7 @@ Tier 12 runs the analyses a deployment already offers. This tier builds the **ty
 - **get_analysis_type_steps** / **list_analysis_type_lookups**: The service's own view of the steps, and the shared platform lookups a parameter can reference by id instead of carrying its own
 
 *Authoring, offline:*
-- **validate_analysis_type_spec**: The check the write tools run, exposed on its own. Catches unknown display controls and `#ctx` methods, lookups that interpolate a live value without `RESOLVEONUI`, self-retriggering cascades, form items pointing at parameters that do not exist, and above all report tokens with no producer
+- **validate_analysis_type_spec**: The check the write tools run, exposed on its own. Catches unknown display controls and `#ctx` methods, lookups that interpolate a live value without `RESOLVEONUI`, Gen 2 `QASANLOUT` promoted table names exceeding 32 chars (`gen2_table_name_too_long`), self-retriggering cascades, form items pointing at parameters that do not exist, missing VA Enlarge/Reduce (`⤢`/`⤡`) controls (`va_enlarge_controls_missing`), missing cross-datasource `<InternalDataSourceMapping>` (`va_cross_ds_mapping_missing`), missing hidden table filter columns (`va_table_filter_col_missing`), and report tokens with no producer (recognizing Gen 1 `PROC HTTP .../outputParams` declarations)
 - **build_output_contract**: Writes the SAS tail that publishes a step's outputs (`g_output_table_N` + `%afi_caf_postprocess`) and names the tokens it creates — the half of the name mapping that lives in SAS
 - **templatize_va_report**: Converts a report that already works in Visual Analytics into a step template, rewriting both attributes that carry a table name — `CasResource/@table` and the enclosing `DataSource/@label`. Tokenizing only the first is the mistake most often made by hand, and the report still loads; it just binds nothing
 
@@ -772,7 +774,7 @@ tsv, and `file_path`/`data_format` coverage needs no extra deps. Generating a
 `sas7bdat`/`sashdat` fixture requires SAS itself, so those two formats are covered by
 unit-level payload tests only, not live.
 
-Every one of the 140 upstream tools (tiers 0–11) and 9 prompt templates has an integration test, and so do 65 of the fork's 125 extension tools (3 in tier 3 + 122 in tiers 12–16); the other 60 (in the VA QA, IoT & FQA, and Custom Analysis Framework tiers) are not yet in the coverage map, so a live integration run currently fails the first of these guards. Coverage is enforced by the
+Every one of the 140 upstream tools (tiers 0–11) and 9 prompt templates has an integration test, and so do 66 of the fork's 126 extension tools (3 in tier 3 + 123 in tiers 12–16); the other 60 (in the VA QA, IoT & FQA, and Custom Analysis Framework tiers) are not yet in the coverage map, so a live integration run currently fails the first of these guards. Coverage is enforced by the
 `test_every_tool_has_integration_coverage` / `test_every_prompt_has_integration_coverage`
 guards — adding a new tool or prompt without integration coverage fails the suite. The
 resource-dependent tests discover real targets on the instance: `score_data` scores the most

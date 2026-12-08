@@ -580,8 +580,14 @@ async def test_rca_lift_dilution_tiebreaker_and_synthesis_tools(mock_env_vars):
     respx.get(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/rc-ds-final/launches/launch-rc-1").mock(
         return_value=Response(200, json={"id": "launch-rc-1", "status": "COMPLETED"})
     )
+    folder_member_posts: list[dict] = []
+
+    def handle_folder_member_post(request) -> Response:
+        folder_member_posts.append(json.loads(request.content))
+        return Response(201, json={"id": "member-1"})
+
     respx.post(f"{VIYA_ENDPOINT}/folders/folders/folder-mcp-test/members").mock(
-        return_value=Response(201, json={"id": "member-1"})
+        side_effect=handle_folder_member_post
     )
     respx.post(f"{VIYA_ENDPOINT}/iotAnalysis/analyses").mock(
         return_value=Response(201, json={"items": [{"id": "anl-detail-verify", "name": "Detail_Verification"}]})
@@ -683,6 +689,9 @@ async def test_rca_lift_dilution_tiebreaker_and_synthesis_tools(mock_env_vars):
             assert len(synth_res["applied_filters"]) == 3
             assert len(synth_res["verification_analyses"]) == 1
             assert synth_res["verification_analyses"][0]["type"] == "DETAIL_PRODUCT"
+            assert not any(
+                str(p.get("uri", "")).startswith("/dataSelection/") for p in folder_member_posts
+            )
 
 
 
@@ -1470,6 +1479,246 @@ async def test_delete_iot_analysis_uses_bulk_deletions_action_and_surfaces_per_i
     )
     with pytest.raises(httpx.HTTPStatusError, match=r"(?s)423.*76003.*Pareto - FQAAGENT_Test"):
         await delete_data_selection("ds-locked", "fake_token")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_child_data_selection_and_launch_skips_folder_member_post(mock_env_vars):
+    """Data Selections belong in My Folder and must NOT be posted into project folders."""
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server.tools.iot import register
+
+    mcp = FastMCP("iot-child-ds-no-folder-post")
+
+    async def fake_token(_ctx):
+        return "fake_token"
+
+    register(mcp, fake_token)
+
+    respx.post(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/ds-parent/copy").mock(
+        return_value=Response(201, json={"id": "ds-child-1", "name": "Child DS"})
+    )
+    respx.get(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/ds-child-1").mock(
+        return_value=Response(
+            200,
+            headers={"ETag": '"etag-ds-1"'},
+            json={"id": "ds-child-1", "name": "Child DS", "filterCriteria": {"0": []}},
+        )
+    )
+    respx.put(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/ds-child-1").mock(
+        return_value=Response(200, json={"id": "ds-child-1"})
+    )
+    respx.post(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/ds-child-1/launches").mock(
+        return_value=Response(201, json={"id": "launch-child-1", "status": "RUNNING"})
+    )
+    respx.get(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/ds-child-1/launches/launch-child-1").mock(
+        return_value=Response(200, json={"id": "launch-child-1", "status": "COMPLETED"})
+    )
+    folder_post = respx.post(f"{VIYA_ENDPOINT}/folders/folders/fld-project/members").mock(
+        return_value=Response(201, json={"id": "should-not-be-called"})
+    )
+
+    async with Client(mcp) as client:
+        res = (
+            await client.call_tool(
+                "create_child_data_selection_and_launch_tool",
+                {
+                    "parent_data_selection_id": "ds-parent",
+                    "new_name": "Child DS",
+                    "new_filters": [{"columnName": "MODEL_CD", "component": "PRODUCT", "values": ["M1"]}],
+                    "parent_analysis_id": "anl-parent",
+                    "folder_id": "fld-project",
+                },
+            )
+        ).data
+    assert res["status"] == "success"
+    assert res["data_selection_id"] == "ds-child-1"
+    assert folder_post.call_count == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_create_iot_analysis_tool_supports_optional_data_selection_id(mock_env_vars):
+    """dataSelectionRequired=false CAFs (e.g., FLEET_CMD) can omit data_selection_id or pass None."""
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server.tools.iot import register
+
+    mcp = FastMCP("iot-optional-ds-test")
+
+    async def fake_token(_ctx):
+        return "fake_token"
+
+    register(mcp, fake_token)
+
+    post_route = respx.post(f"{VIYA_ENDPOINT}/iotAnalysis/analyses").mock(
+        return_value=Response(201, json={"items": [{"id": "anl-fleet-1", "name": "QC_Fleet_CMD"}]})
+    )
+
+    async with Client(mcp) as client:
+        res_omitted = (
+            await client.call_tool(
+                "create_iot_analysis_tool",
+                {"name": "QC_Fleet_CMD", "model_name": "FLEET_CMD"},
+            )
+        ).data
+        assert res_omitted["items"][0]["id"] == "anl-fleet-1"
+
+        res_none = (
+            await client.call_tool(
+                "create_iot_analysis_tool",
+                {
+                    "name": "QC_Fleet_CMD_2",
+                    "model_name": "FLEET_CMD",
+                    "data_selection_id": None,
+                    "folder_id": "fld-qdcc",
+                },
+            )
+        ).data
+        assert res_none["items"][0]["id"] == "anl-fleet-1"
+
+    body1 = json.loads(post_route.calls[0].request.content)
+    assert body1["items"][0]["modelName"] == "FLEET_CMD"
+    assert body1["items"][0]["dataSelectionId"] == ""
+
+    body2 = json.loads(post_route.calls[1].request.content)
+    assert body2["items"][0]["modelName"] == "FLEET_CMD"
+    assert body2["items"][0]["dataSelectionId"] == ""
+    assert body2["items"][0]["folderID"] == "fld-qdcc"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_move_folder_member_tool_uses_get_and_if_match_put_never_delete(mock_env_vars):
+    """move_folder_member_tool moves a member via GET + If-Match PUT (parentFolderUri), never DELETE."""
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server.tools.iot import register
+
+    mcp = FastMCP("iot-move-member-test")
+
+    async def fake_token(_ctx):
+        return "fake_token"
+
+    register(mcp, fake_token)
+
+    respx.get(f"{VIYA_ENDPOINT}/folders/folders/@myFolder").mock(
+        return_value=Response(200, json={"id": "my-folder-uuid", "name": "My Folder"})
+    )
+    respx.get(f"{VIYA_ENDPOINT}/folders/folders/fld-src/members/mem-1").mock(
+        return_value=Response(
+            200,
+            headers={"ETag": '"etag-mem-1"'},
+            json={
+                "id": "mem-1",
+                "name": "Standalone Report",
+                "uri": "/reports/reports/rep-1",
+                "type": "child",
+                "parentFolderUri": "/folders/folders/fld-src",
+            },
+        )
+    )
+    put_route = respx.put(f"{VIYA_ENDPOINT}/folders/folders/fld-src/members/mem-1").mock(
+        side_effect=lambda req: Response(200, json=json.loads(req.content))
+    )
+    del_member_route = respx.delete(f"{VIYA_ENDPOINT}/folders/folders/fld-src/members/mem-1").mock(
+        return_value=Response(204)
+    )
+
+    async with Client(mcp) as client:
+        moved = (
+            await client.call_tool(
+                "move_folder_member_tool",
+                {
+                    "src_folder_id": "fld-src",
+                    "member_id": "mem-1",
+                    "target_folder_id": "fld-dst",
+                },
+            )
+        ).data
+        assert moved["status"] == "moved"
+        assert moved["target_folder_uri"] == "/folders/folders/fld-dst"
+        put_req1 = put_route.calls[0].request
+        assert put_req1.headers["If-Match"] == '"etag-mem-1"'
+        assert put_req1.headers["Content-Type"] == "application/vnd.sas.content.folder.member+json"
+        assert json.loads(put_req1.content)["parentFolderUri"] == "/folders/folders/fld-dst"
+
+        moved_my = (
+            await client.call_tool(
+                "move_folder_member_tool",
+                {
+                    "src_folder_id": "fld-src",
+                    "member_id": "mem-1",
+                    "target_folder_id": "@myFolder",
+                },
+            )
+        ).data
+        assert moved_my["status"] == "moved"
+        assert moved_my["target_folder_uri"] in {
+            "/folders/folders/my-folder-uuid",
+            "/folders/folders/@myFolder",
+        }
+        assert not del_member_route.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_add_folder_member_tool_guardrail_warnings(mock_env_vars):
+    """Warn when linking /dataSelection/ or /reports/ into non-@myFolder folders; stay silent otherwise."""
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server.tools.iot import register
+
+    mcp = FastMCP("iot-folder-guardrail-test")
+
+    async def fake_token(_ctx):
+        return "fake_token"
+
+    register(mcp, fake_token)
+
+    respx.post(f"{VIYA_ENDPOINT}/folders/folders/fld-qdcc/members").mock(
+        return_value=Response(201, json={"id": "m-qdcc"})
+    )
+    respx.post(f"{VIYA_ENDPOINT}/folders/folders/@myFolder/members").mock(
+        return_value=Response(201, json={"id": "m-my"})
+    )
+
+    async with Client(mcp) as client:
+        ds_warn = (
+            await client.call_tool(
+                "add_folder_member_tool",
+                {"folder_id": "fld-qdcc", "member_uri": "/dataSelection/dataSelections/ds-1"},
+            )
+        ).data
+        assert "warning" in ds_warn
+        assert "iot-analysis-api-icu" in ds_warn["warning"]
+
+        rep_warn = (
+            await client.call_tool(
+                "add_folder_member_tool",
+                {"folder_id": "fld-qdcc", "member_uri": "/reports/reports/rep-1"},
+            )
+        ).data
+        assert "warning" in rep_warn
+        assert "iot-analysis-api-icu" in rep_warn["warning"]
+
+        my_ds = (
+            await client.call_tool(
+                "add_folder_member_tool",
+                {"folder_id": "@myFolder", "member_uri": "/dataSelection/dataSelections/ds-1"},
+            )
+        ).data
+        assert "warning" not in my_ds
+
+        anl_ok = (
+            await client.call_tool(
+                "add_folder_member_tool",
+                {"folder_id": "fld-qdcc", "member_uri": "/iotAnalysis/analyses/anl-1"},
+            )
+        ).data
+        assert "warning" not in anl_ok
+
 
 
 

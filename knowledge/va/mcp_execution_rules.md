@@ -14,6 +14,7 @@ Evidence tags:
 2. **Always Render Every Section (`0..N-1`) via `/reportImages/jobs`:** Visual Analytics lazily evaluates pages. Page 1 passing does not prove Page 2, Page 3, or Page 4 renders cleanly (e.g., Tab 4 `<Table>` BI ID errors or broken `<InternalDataSourceMapping>` only fail when that tab is rendered). Always run `verify_report_rendering(report_id, sections="all")` or `verify_iot_step_rendering(analysis_id, step_id)`. **[VERIFIED]**
 3. **Never Hand-Write BIRD XML From Scratch:** Start from `create_report` + `apply_report_operations` (inspecting valid schemas via `describe_report_objects` first) OR export a proven CAF template (`export_analysis_type`), then refine and tokenize via `templatize_va_report` / `get_report_xml` / `put_report_xml`. **[VERIFIED]**
 4. **Always Verify CAS Table Promotion & Non-Empty Row Counts First:** VA reads global-scope promoted tables in CAS. Before debugging BIRD XML, confirm the underlying CAS tables exist in `QASAnlOut` (or target caslib) with `row_count > 0` and exact column names (`get_castable_info` / `get_castable_columns`). **[VERIFIED]**
+5. **Respect `<ResponsiveLayout>` Orientation Semantics & CAF Enlarge/Reduce Chrome:** In BIRD XML, `<ResponsiveLayout orientation="vertical">` places children **side-by-side (columns)** and `orientation="horizontal"` stacks children **vertically (rows)** — the opposite of CSS Flexbox. On CAF templates, always apply the 4-Part / 6-Point Enlarge/Reduce (`⤢`/`⤡`) recipe (`va_enlarge_controls_missing`) and verify cross-datasource `<InternalDataSourceMapping>` (`va_cross_ds_mapping_missing`) and `<Table>` filter target columns (`va_table_filter_col_missing`). **[VERIFIED]**
 
 ---
 
@@ -42,14 +43,16 @@ Use Tier 15 + Tier 3 tools together for AIoT CAF step outputs: **[VERIFIED]**
 
 1. **Build Prototype or Clone Verified Template:**
    - Run the SAS step once so live output tables exist in `QASAnlOut`, build/verify the report, and call `templatize_va_report(report_id, table_tokens=...)` to tokenize **both** `DataSource/@label` and `CasResource/@table`.
-2. **Enforce Entity & Rule 11 Hardening Before Packaging:**
+2. **Enforce Entity, Rule 11, Enlarge/Reduce & Interaction Hardening Before Packaging:**
    - Strip **all** `&amp;`, `&lt;`, `&gt;`, `&quot;` from labels, titles, descriptions, and attributes (replace with `and`, `lt`, `gt`, plain text). Keep `&apos;` strictly inside `<Expression>` string literals.
    - Reset `<SASReportState><View/></SASReportState>`.
    - Wire explicit `<Interaction type="filter">` rules + `required="true"` `<Prompt>` defaults (`{{.DEFAULT_ASSET_DESC}}`, `{{.TOP_GLOBAL_VAR}}`) instead of `autoInteractionMode="oneWayFilter"` on `graphType="custom"`.
    - Confirm `maxRows="250000" maxRowsBehavior="truncate"`, `detail="false"` on long transposed tables, and continuous `<SeriesPlot connectOrder="xaxis">` + `<TimeOpts>`.
+   - Apply the **4-Part / 6-Point Enlarge / Reduce (`⤢`/`⤡`) recipe** (`<Property key="loadedFromXML">true</Property>`, `<BaseStylesheetResource theme="{{.REPORT_THEME}}"/>`, `#veXX .ReportElementContainer { padding: 7px; }` CSS for every primary `<Graph>`/`<Table>`, `<Title auto="false">` + `isAutoLabel=false` + clean `label`, plain `<Header>`, child-matched `<Weights>`).
+   - Ensure every cross-datasource `<Interaction>` declares `<InternalDataSourceMapping source="dsA" target="dsB"/>`, and every `<Table>` filter target BI (`variable="biX ..."`) appears in both `<Axis type="column">` and `<Columns>`.
    - → See [`references/bird_xml_hardening.md`](references/bird_xml_hardening.md).
 3. **Static Gate (`0` Blocking Errors):**
-   - Run `validate_analysis_type_spec` (and `python build_package.py --check`) — must pass `va_template_unsafe_entity`, `va_template_simulated_parse`, and token/producer symmetry with `0` blocking errors.
+   - Run `validate_analysis_type_spec` (and `python build_package.py --check`) — must pass `va_template_unsafe_entity`, `va_template_simulated_parse`, `va_enlarge_controls_missing`, `va_cross_ds_mapping_missing`, `va_table_filter_col_missing`, and token/producer symmetry with `0` blocking errors.
 4. **Live Output Inspection (`POST .../outputs`):**
    - After deploying and running the step, call `inspect_iot_step_output(analysis_id, step_id, check_cas_schema=True)`.
    - Confirm: valid XML (`xml_error: null`), `0` unresolved `{{.` or `<no value>` tokens, `0` empty `table=""`, and every referenced `CasResource` table + `DataItem/@xref` column exists in `QASAnlOut` with `row_count > 0`.

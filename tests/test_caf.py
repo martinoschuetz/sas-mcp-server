@@ -1332,3 +1332,193 @@ async def test_verify_iot_step_rendering_end_to_end_and_always_cleans_up():
         common.make_client = original
 
 
+# --- Workstream 1C: 5 new CAF & BIRD XML static validation rules --------------
+
+
+def test_gen1_proc_http_output_params_clears_no_outputs_warning():
+    """Gen 1 steps that publish outputs via PROC HTTP .../outputParams must not warn."""
+    spec_gen1 = json.loads(json.dumps(GOOD_SPEC))
+    spec_gen1["steps"][0]["code"] = (
+        'proc http url="http://svc/iotAnalysis/analyses/&g_analysis_id/steps/&g_step_id/outputParams" '
+        'method="PUT" in=outjson;\nrun;\n'
+    )
+    spec_gen1["steps"][0]["vaoutput_template"] = '<SASReport><View><Section name="vi1" label="S1"/></View></SASReport>'
+    warnings = [i for i in caf.validate_spec(spec_gen1) if i["severity"] == "warning"]
+    assert not any("code declares no outputs" in w["message"] for w in warnings)
+
+    # A CUSTOM step with neither %afi_caf_postprocess/%anl_driver nor PROC HTTP outputParams still warns
+    spec_empty = json.loads(json.dumps(GOOD_SPEC))
+    spec_empty["steps"][0]["code"] = "data work.PROFILE; x = 1; run;"
+    spec_empty["steps"][0]["vaoutput_template"] = '<SASReport><View><Section name="vi1" label="S1"/></View></SASReport>'
+    warnings_empty = [i for i in caf.validate_spec(spec_empty) if i["severity"] == "warning"]
+    assert any("code declares no outputs" in w["message"] for w in warnings_empty)
+
+
+def test_gen2_table_name_too_long_blocks_over_32_chars():
+    """%afi_caf_postprocess promotes <NAME>_<TBL>_<8HEX> (1 + 9 overhead), which must stay <= 32."""
+    # DEMO_PROFILE is 12 chars + '_' (1) + 10 chars + '_<8HEX>' (9) = 32 -> OK
+    spec_ok = json.loads(json.dumps(GOOD_SPEC))
+    spec_ok["steps"][0]["code"] = (
+        "data work.ABCDEFGHIJ; set &g_p_caslib..&g_p_table; run;\n"
+        "%let g_num_output_tables = 1;\n"
+        "%let g_output_table_1 = work.ABCDEFGHIJ;\n"
+        "%afi_caf_postprocess;\n"
+    )
+    spec_ok["steps"][0]["vaoutput_template"] = '<SASReport><CasResource table="{{.ABCDEFGHIJ}}"/></SASReport>'
+    assert not any(e.get("rule") == "gen2_table_name_too_long" for e in caf.validate_spec(spec_ok))
+
+    # 11-char table -> 33 chars promoted -> blocking error
+    spec_bad = json.loads(json.dumps(GOOD_SPEC))
+    spec_bad["steps"][0]["code"] = (
+        "data work.ABCDEFGHIJK; set &g_p_caslib..&g_p_table; run;\n"
+        "%let g_num_output_tables = 1;\n"
+        "%let g_output_table_1 = work.ABCDEFGHIJK;\n"
+        "%afi_caf_postprocess;\n"
+    )
+    spec_bad["steps"][0]["vaoutput_template"] = '<SASReport><CasResource table="{{.ABCDEFGHIJK}}"/></SASReport>'
+    errors = caf.blocking(caf.validate_spec(spec_bad))
+    hits = [e for e in errors if e.get("rule") == "gen2_table_name_too_long"]
+    assert len(hits) == 1
+    assert hits[0]["table"] == "ABCDEFGHIJK"
+    assert hits[0]["promoted_length"] == 33
+
+
+def test_va_enlarge_controls_missing_checks_custom_primary_visuals():
+    """CUSTOM templates with primary Graph/Table visuals need loadedFromXML, CSS padding, and Title auto=false."""
+    bad_tmpl = (
+        '<SASReport><Properties><Property key="theme">ignite</Property></Properties>'
+        "<Stylesheet>#other .ReportElementContainer { padding: 7px; }</Stylesheet>"
+        '<View><Section name="vi1" label="Main">'
+        '<Graph name="ve41" data="dd1"/>'
+        '<Table name="ve42" data="dd1"/>'
+        "</Section></View></SASReport>"
+    )
+    warnings = [
+        i
+        for i in caf.validate_va_template_xml(bad_tmpl, "STP_1", kind="CUSTOM")
+        if i.get("rule") == "va_enlarge_controls_missing"
+    ]
+    assert len(warnings) == 1
+    assert warnings[0]["severity"] == "warning"
+    msg = warnings[0]["message"]
+    assert "loadedFromXML" in msg
+    assert "ve41" in msg
+    assert "ve42" in msg
+
+    # STANDARD templates are exempt
+    assert not any(
+        i.get("rule") == "va_enlarge_controls_missing"
+        for i in caf.validate_va_template_xml(bad_tmpl, "STP_1", kind="STANDARD")
+    )
+
+    # Complete primary visuals + supplemental table (referenced via supplementalVisuals) -> 0 warnings
+    good_tmpl = (
+        '<SASReport><Properties><Property key="loadedFromXML">true</Property></Properties>'
+        "<Stylesheet>#ve41 .ReportElementContainer { padding: 7px; }</Stylesheet>"
+        '<View><Section name="vi1" label="Main">'
+        '<Graph name="ve41" data="dd1" supplementalVisuals="ve43"><Title auto="false"/></Graph>'
+        '<Table name="ve43" data="dd1"/>'
+        "</Section></View></SASReport>"
+    )
+    assert not any(
+        i.get("rule") == "va_enlarge_controls_missing"
+        for i in caf.validate_va_template_xml(good_tmpl, "STP_1", kind="CUSTOM")
+    )
+
+
+def test_va_cross_ds_mapping_missing_warns_without_internal_mapping():
+    """Interactions bridging distinct dataSources require <InternalDataSourceMapping>."""
+    base = (
+        '<SASReport><Properties><Property key="loadedFromXML">true</Property></Properties>'
+        "<Stylesheet>#ve1 .ReportElementContainer { padding: 7px; }</Stylesheet>"
+        "<DataDefinitions>"
+        '<DataDefinition name="dd1" dataSource="ds1"/>'
+        '<DataDefinition name="dd2" dataSource="ds2"/>'
+        "</DataDefinitions>"
+        "{mappings}"
+        "<Interactions>"
+        '<Interaction name="int1" type="filter">'
+        '<InteractionElementReference purpose="source" ref="pr1"/>'
+        '<InteractionElementReference purpose="target" ref="ve1"/>'
+        "</Interaction>"
+        "</Interactions>"
+        '<View><Section name="vi1" label="Main">'
+        '<VisualElements>'
+        '<Prompt name="pr1" data="dd1"/>'
+        '<Graph name="ve1" data="dd2"><Title auto="false"/></Graph>'
+        "</VisualElements></Section></View></SASReport>"
+    )
+    missing_issues = caf.validate_va_template_xml(base.replace("{mappings}", ""), "STP_1", kind="CUSTOM")
+    hits = [i for i in missing_issues if i.get("rule") == "va_cross_ds_mapping_missing"]
+    assert len(hits) == 1
+    assert hits[0]["severity"] == "warning"
+    assert "ds1" in hits[0]["message"] and "ds2" in hits[0]["message"]
+
+    mapped_xml = base.replace(
+        "{mappings}",
+        '<DataSourceMappings><InternalDataSourceMapping source="ds1" target="ds2"/></DataSourceMappings>',
+    )
+    ok_issues = caf.validate_va_template_xml(mapped_xml, "STP_1", kind="CUSTOM")
+    assert not any(i.get("rule") == "va_cross_ds_mapping_missing" for i in ok_issues)
+
+
+def test_va_table_filter_col_missing_checks_multi_item_variable_and_axis_columns():
+    """Filter interaction targets on a Table require every token in variable='...' in both Axis(column) and Columns."""
+    tmpl_missing = (
+        '<SASReport><Properties><Property key="loadedFromXML">true</Property></Properties>'
+        "<Stylesheet>#ve_tbl .ReportElementContainer { padding: 7px; }</Stylesheet>"
+        "<DataDefinitions>"
+        '<DataDefinition name="dd_src" dataSource="ds1"/>'
+        '<ParentDataDefinition name="dd_tbl" dataSource="ds1">'
+        '<Axis type="column"><BusinessItem ref="bi1"/></Axis>'
+        "</ParentDataDefinition>"
+        "</DataDefinitions>"
+        "<Interactions>"
+        '<Interaction name="int_flt" type="filter">'
+        '<InteractionElementReference purpose="source" ref="pr1" variable="bi1 bi2"/>'
+        '<InteractionElementReference purpose="target" ref="ve_tbl" variable="bi1 bi2"/>'
+        "</Interaction>"
+        "</Interactions>"
+        '<View><Section name="vi1" label="Main">'
+        "<VisualElements>"
+        '<Prompt name="pr1" data="dd_src"/>'
+        '<Table name="ve_tbl" data="dd_tbl"><Title auto="false"/>'
+        '<Columns><Column variable="bi1"/></Columns>'
+        "</Table>"
+        "</VisualElements></Section></View></SASReport>"
+    )
+    issues = caf.validate_va_template_xml(tmpl_missing, "STP_1", kind="CUSTOM")
+    hits = [i for i in issues if i.get("rule") == "va_table_filter_col_missing"]
+    assert len(hits) == 1
+    assert hits[0]["severity"] == "warning"
+    assert "bi2" in hits[0]["message"]
+    assert "ve_tbl" in hits[0]["message"]
+
+    tmpl_ok = (
+        '<SASReport><Properties><Property key="loadedFromXML">true</Property></Properties>'
+        "<Stylesheet>#ve_tbl .ReportElementContainer { padding: 7px; }</Stylesheet>"
+        "<DataDefinitions>"
+        '<DataDefinition name="dd_src" dataSource="ds1"/>'
+        '<ParentDataDefinition name="dd_tbl" dataSource="ds1">'
+        '<Axis type="column"><BusinessItem ref="bi1"/><BusinessItem ref="bi2"/></Axis>'
+        "</ParentDataDefinition>"
+        "</DataDefinitions>"
+        "<Interactions>"
+        '<Interaction name="int_flt" type="filter">'
+        '<InteractionElementReference purpose="source" ref="pr1" variable="bi1 bi2"/>'
+        '<InteractionElementReference purpose="target" ref="ve_tbl" variable="bi1 bi2"/>'
+        "</Interaction>"
+        "</Interactions>"
+        '<View><Section name="vi1" label="Main">'
+        "<VisualElements>"
+        '<Prompt name="pr1" data="dd_src"/>'
+        '<Table name="ve_tbl" data="dd_tbl"><Title auto="false"/>'
+        '<Columns><Column variable="bi1"/><Column variable="bi2"/></Columns>'
+        "</Table>"
+        "</VisualElements></Section></View></SASReport>"
+    )
+    ok_issues = caf.validate_va_template_xml(tmpl_ok, "STP_1", kind="CUSTOM")
+    assert not any(i.get("rule") == "va_table_filter_col_missing" for i in ok_issues)
+
+
+

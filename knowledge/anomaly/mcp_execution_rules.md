@@ -97,7 +97,7 @@ For `ANOMALY_ENSEMBLE` (4-step production workflow): **[VERIFIED]**
 ## 7. Stage 7 — Fleet Command Center Rollup
 
 1. **Lock-Free Per-Instance Staging:** Never write concurrently from parallel AIoT Step 2/3 jobs into a shared `FLEET_ASSET_STATUS` table (causes CAS lock/promotion races). Have each ensemble run emit its own per-instance staging tables `QASAnlOut.FLEET_STG_A_<8hex>` and `QASAnlOut.FLEET_STG_E_<8hex>` (saved as `.sashdat`). **[VERIFIED]**
-2. **Atomic Rollup Rebuild:** Run the idempotent rollup rebuilder (via `execute_sas_code`) after batch runs to load all `FLEET_STG_A_*` / `FLEET_STG_E_*`, deduplicate by `(ANALYSIS_ID, PAM_ASSET_ID)` + canonical single-primary-per-asset flag (`IS_PRIMARY_PORTFOLIO = 'Y'`), and atomically promote + save `QASAnlOut.FLEET_ASSET_STATUS` and `QASAnlOut.FLEET_EPISODES_ALL` feeding the cross-plant Visual Analytics Fleet Anomaly Command Center. → See [`references/fleet_rollup_and_ssdo.md`](references/fleet_rollup_and_ssdo.md).
+2. **Client-Agnostic Atomic Rollup & 1-Step `FLEET_CMD` CAF:** Run the idempotent rollup rebuilder (via `FLEET_CMD` Step 1 `REBUILD_ROLLUP=true`, `PRUNE_ORPHANS=true`, `PRIMARY_PREFIX=BM`, or dynamic batch trigger) after batch runs to prune deleted-analysis staging tables, deduplicate `(ANALYSIS_ID, PAM_ASSET_ID)` using Tier 1 `PRIMARY_PREFIX` + Tier 2 recency/severity fallback (`IS_PRIMARY_PORTFOLIO = 'Y'`), and atomically promote + save `QASAnlOut.FLEET_ASSET_STATUS` and `QASAnlOut.FLEET_EPISODES_ALL` feeding the 3-page `FLEET_CMD` Visual Analytics dashboard. → See [`references/fleet_rollup_and_ssdo.md`](references/fleet_rollup_and_ssdo.md).
 
 ---
 
@@ -106,9 +106,9 @@ For `ANOMALY_ENSEMBLE` (4-step production workflow): **[VERIFIED]**
 Never mark an anomaly deployment or model upgrade complete until **all five** live MCP checks pass: **[VERIFIED]**
 
 1. **Package Deployment & Validation:**
-   - `deploy_local_analysis_type_package(path="...", mode="auto", activate=True)` — confirms `0` static blocking errors (including `&amp;` XML entity trap & `RESOLVEONUI` checks) and active model state.
-2. **Folder-Wide Health & Staleness Audit:**
-   - `audit_iot_folder_analyses(folder_id="<folder-uuid>", check_outputs=True, check_lookups=True)` — surfaces every stale analysis (`analysis.modifiedTimeStamp < model.modifiedTimeStamp`), non-completed step, missing required param (`errorCode 76250`), malformed output XML, and broken lookup.
+   - `deploy_local_analysis_type_package(path="...", mode="auto", activate=True)` — confirms `0` static blocking errors (including `&amp;` XML entity trap, `gen2_table_name_too_long`, and `RESOLVEONUI` checks) and active model state.
+2. **Folder-Wide Health, ICU Hygiene & Staleness Audit:**
+   - `audit_iot_folder_analyses(folder_id="<folder-uuid>", check_outputs=True, check_lookups=True)` — surfaces every stale analysis (`analysis.modifiedTimeStamp < model.modifiedTimeStamp`), non-completed step, missing required param (`errorCode 76250`), malformed output XML, broken lookup, and `broken_icu_members` (`iot-analysis-api-icu.type.*.msg` stray Data Selections or standalone VA reports; remediate via `remove_folder_member_tool` / `move_folder_member_tool`).
 3. **Bounded Wave Rerun for Stale/Failed Analyses:**
    - `rerun_iot_analyses_batch(folder_id="<folder-uuid>", only_stale=True, start_step=1, max_concurrency=5, verify_outputs=True)` — executes `Step 1 → N` in strict model step order, scans compute logs for `ERROR:`, and clears every `"The analysis type has been modified after the analysis was run."` banner.
 4. **Per-Analysis Browser Lookup & Live Output Verification:**

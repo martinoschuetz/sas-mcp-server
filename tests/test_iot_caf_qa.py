@@ -16,6 +16,8 @@ from httpx import Response
 
 from sas_mcp_server.config import VIYA_ENDPOINT
 from sas_mcp_server.helpers.iot_caf_qa_helpers import (
+    _fetch_job_log_error_count,
+    _get_cached_model_meta,
     audit_folder_analyses,
     extract_required_param_defaults,
     parse_model_ui_steps,
@@ -473,6 +475,8 @@ async def test_audit_folder_analyses_detects_stale_failed_and_broken_xml():
     assert audit["failed_steps"] == 1
     assert audit["xml_invalid"] == 1
     assert audit["lookup_broken"] == 0
+    assert audit["broken_icu_members"] == []
+    assert audit["broken_icu_count"] == 0
     # Model metadata fetched once and cached across all 3 analyses
     assert model_hits == {"detail": 1, "ui": 1}
 
@@ -689,6 +693,7 @@ async def test_mcp_registered_qa_tools_end_to_end(mock_env_vars):
             },
         )
     )
+    respx.post(f"{VIYA_ENDPOINT}/iotAnalysis/folderMembers").mock(return_value=Response(404))
     respx.get(f"{VIYA_ENDPOINT}/iotAnalysisModels/models/ANOMALY_ENSEMBLE").mock(
         side_effect=lambda req: (
             Response(200, text=SAMPLE_MODEL_UI_XML)
@@ -957,4 +962,148 @@ async def test_edge_cases_lookups_audit_and_waves():
         assert wave["completed_analyses"] == 1
         assert wave["failed_analyses"] == 1
         assert wave["xml_bad"] == 1
+
+
+@pytest.mark.asyncio
+async def test_audit_folder_analyses_detects_broken_icu_members():
+    """POST /iotAnalysis/folderMembers detects broken DS/report members with iot-analysis-api-icu.* displayType."""
+    folder_members_calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/folders/folders/fld-icu/members":
+            return httpx.Response(200, json={"count": 0, "items": []})
+        if request.method == "POST" and path == "/iotAnalysis/folderMembers":
+            folder_members_calls.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "anl-1",
+                            "name": "Valid Analysis",
+                            "type": "analysis",
+                            "displayType": "Analysis",
+                        },
+                        {
+                            "id": "ds-bad-1",
+                            "name": "Orphaned DS",
+                            "type": "dataSelection",
+                            "displayType": "iot-analysis-api-icu.type.dataselection.msg",
+                        },
+                        {
+                            "id": "rep-bad-1",
+                            "name": "Standalone VA Report",
+                            "type": "report",
+                            "displayType": "iot-analysis-api-icu.type.report.msg",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://mock.viya") as client:
+        audit = await audit_folder_analyses(client, "fld-icu", check_outputs=False, check_lookups=False)
+
+    assert folder_members_calls == [{"resources": ["fld-icu"]}]
+    assert audit["broken_icu_count"] == 2
+    assert len(audit["broken_icu_members"]) == 2
+    by_id = {m["id"]: m for m in audit["broken_icu_members"]}
+    assert set(by_id) == {"ds-bad-1", "rep-bad-1"}
+    assert by_id["ds-bad-1"]["displayType"] == "iot-analysis-api-icu.type.dataselection.msg"
+    assert by_id["ds-bad-1"]["name"] == "Orphaned DS"
+    assert "remove_folder_member_tool" in by_id["ds-bad-1"]["remediation"]
+    assert by_id["rep-bad-1"]["displayType"] == "iot-analysis-api-icu.type.report.msg"
+    assert by_id["rep-bad-1"]["name"] == "Standalone VA Report"
+    assert "move_folder_member_tool" in by_id["rep-bad-1"]["remediation"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_job_log_error_count_ignores_source_put_error_and_counts_real_errors():
+    """SAS source lines like `1921  %put ERROR: %str( );` must not count as log errors."""
+    logs_by_job = {
+        "job-source-only": "NOTE: Starting\n1921  %put ERROR: %str( );\nNOTE: Completed cleanly.\n",
+        "job-real-errors": (
+            "NOTE: Starting\n"
+            "1921  %put ERROR: %str( );\n"
+            "ERROR: Singular matrix\n"
+            "ERROR 180-322: Bad syntax\n"
+            "NOTE: Finished.\n"
+        ),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/iotAnalysis/analyses/anl-log":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "anl-log",
+                    "name": "Log Check",
+                    "modelName": "FLEET_CMD",
+                    "steps": [{"id": "s1", "modelStepId": "FLEET_CMD_1"}],
+                },
+            )
+        if path == "/iotAnalysisModels/models/FLEET_CMD":
+            return httpx.Response(200, text=SAMPLE_MODEL_UI_XML)
+        if path == "/iotAnalysis/analyses/anl-log/steps/s1/jobs":
+            return httpx.Response(
+                201,
+                json={"links": [{"rel": "job", "href": "/jobExecution/jobs/job-source-only"}]},
+            )
+        if path == "/jobExecution/jobs/job-source-only/state":
+            return httpx.Response(200, text="completed")
+        if path.startswith("/jobExecution/jobs/") and path.endswith("/log/content"):
+            job_id = path.split("/")[3]
+            return httpx.Response(200, text=logs_by_job[job_id])
+        if path == "/iotAnalysis/analyses/anl-log/steps/s1/outputs":
+            return httpx.Response(200, json={"outputValue": '<SASReport><Section label="OK"/></SASReport>'})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://mock.viya") as client:
+        assert await _fetch_job_log_error_count(client, "job-source-only") == 0
+        assert await _fetch_job_log_error_count(client, "job-real-errors") == 2
+
+        wave = await rerun_analyses_waves(
+            client,
+            analysis_ids=["anl-log"],
+            start_step=1,
+            poll_interval_s=0.005,
+            timeout_s=5.0,
+            verify_outputs=True,
+        )
+        assert wave["completed_analyses"] == 1
+        assert wave["results"][0]["steps"][0]["error_lines"] == 0
+
+
+@pytest.mark.asyncio
+async def test_get_cached_model_meta_sends_model_json_accept_header():
+    """_get_cached_model_meta must advertise application/vnd.sas.iot.analysis.model+json."""
+    accept_headers: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/iotAnalysisModels/models/FLEET_CMD":
+            accept = request.headers.get("accept", "")
+            accept_headers.append(accept)
+            if "ui+xml" in accept:
+                return httpx.Response(200, text=SAMPLE_MODEL_UI_XML)
+            return httpx.Response(
+                200,
+                json={"name": "FLEET_CMD", "modifiedTimeStamp": "2026-12-08T12:00:00Z"},
+            )
+        return httpx.Response(404)
+
+    cache: dict = {}
+    locks: dict = {}
+    locks_guard = asyncio.Lock()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://mock.viya") as client:
+        meta = await _get_cached_model_meta(client, "FLEET_CMD", cache, locks, locks_guard)
+
+    assert meta["modifiedTimeStamp"] == "2026-12-08T12:00:00Z"
+    assert any("application/vnd.sas.iot.analysis.model+json" in h for h in accept_headers)
+
+
 

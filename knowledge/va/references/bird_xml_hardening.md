@@ -88,3 +88,85 @@ Battle-tested on `45,779+` 5-minute intervals (`640k–778k` transposed sensor/S
    - On VA `<Table>` objects (`listTable`), use strict alphanumeric `bi` IDs (e.g., `bi9101`–`bi9316`), `detail="false"`, include hidden filter columns inside `<Columns>`, and use standard named SAS formats — otherwise VA returns `"A server data request was not fulfilled"`.
 7. **Dual-Attribute Table Tokenization:**
    - Always tokenize **both** `DataSource/@label="{{.TOKEN}}"` and `CasResource/@table="{{.TOKEN}}"` (`templatize_va_report` enforces this automatically).
+
+---
+
+## 4. CAF Enlarge / Reduce (`⤢` / `⤡`) 4-Part / 6-Point Recipe (`[VERIFIED]`)
+
+Reports exported from `create_report` + `templatize_va_report` omit embedded AIoT object chrome by default (leaving `<Stylesheet><![CDATA[]]></Stylesheet>` empty, `theme="light2025"`, no `loadedFromXML`, and `isAutoLabel=true`), hiding the upper-right **Enlarge / Reduce (`⤢` / `⤡`)** button on charts and tables. Apply all **4 BIRD XML parts / 6 points** (`validate_analysis_type_spec` checks this via `va_enlarge_controls_missing`):
+
+```xml
+<!-- Part 1: Explicit non-auto Title + isAutoLabel=false + clean label on EVERY primary Graph/Table -->
+<Graph graphType="timeSeries" name="ve41" data="dd42" label="Fleet Health Matrix">
+  <EditorProperties>
+    <Property key="isAutoLabel">false</Property>
+  </EditorProperties>
+  <Title auto="false"><P><Span>Fleet Health Matrix</Span></P></Title>
+  ...
+</Graph>
+
+<!-- Part 2: Plain <Header> (no location="top") + child-matched <Weights> for mt5/mt4/mt3 -->
+<View>
+  <Header>...</Header>
+  <Section name="vi33" label="Executive Fleet Health">
+    <Body>
+      <MediaContainer target="mt2">
+        <ResponsiveLayout orientation="vertical" overflow="fit">
+          <Weights mediaTarget="mt5" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+          <Weights mediaTarget="mt4" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+          <Weights mediaTarget="mt3" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+        </ResponsiveLayout>
+        ...
+      </MediaContainer>
+    </Body>
+  </Section>
+</View>
+
+<!-- Part 3: Active AIoT theme + 7px ReportElementContainer padding for EVERY primary visual -->
+<MediaSchemes>
+  <MediaScheme name="ms1">
+    <BaseStylesheetResource theme="{{.REPORT_THEME}}"/>
+    <Stylesheet><![CDATA[
+#ve41 .ReportElementContainer {
+  padding: 7px;
+}
+#ve51 .ReportElementContainer {
+  padding: 7px;
+}
+]]></Stylesheet>
+  </MediaScheme>
+</MediaSchemes>
+
+<!-- Part 4: Enable embedded VA object chrome & toolbar -->
+<Properties>
+  <Property key="displayDataSource">ds17</Property>
+  <Property key="loadedFromXML">true</Property>
+</Properties>
+```
+
+**6-Point Checklist:** (1) `<Property key="loadedFromXML">true</Property>`, (2) `<BaseStylesheetResource theme="{{.REPORT_THEME}}"/>`, (3) `#veXX .ReportElementContainer { padding: 7px; }` for every primary `<Graph>` and `<Table>` (excluding supplemental `<Table>`s referenced in `supplementalVisuals="..."` and `<VisualContainer>`s), (4) `<Title auto="false">` + `<Property key="isAutoLabel">false</Property>` + clean human-readable `label="..."`, (5) plain `<Header>` (no `location="top"`), and (6) `<Weights>` matching child count across `mt5`, `mt4`, `mt3`.
+
+---
+
+## 5. `<ResponsiveLayout>` Orientation Semantics Warning (`[VERIFIED]`)
+
+**SAS VA BIRD XML `<ResponsiveLayout orientation="...">` is inverted compared to CSS Flexbox!**
+
+| BIRD XML Attribute | Actual Visual Layout in VA | Typical Use |
+| :--- | :--- | :--- |
+| `orientation="vertical"` | Places children **side-by-side horizontally** (in columns, left-to-right) | KPI row (`4` tiles side-by-side) or split chart + detail table (`58%` / `42%`) |
+| `orientation="horizontal"` | Stacks children **vertically** (in rows, top-to-bottom) | KPI strip above a full-width table or stacked multi-chart section |
+
+Always pair `<ResponsiveLayout>` with explicit `<Weights mediaTarget="mt5|mt4|mt3" unit="percent">` whose `<Weight value="..."/>` count matches the number of layout children and sums to `100%`.
+
+---
+
+## 6. Cross-Datasource `<DataSourceMappings>` & Hidden `<Table>` Filter Columns (`[VERIFIED]`)
+
+1. **Cross-Datasource Interactions (`va_cross_ds_mapping_missing`):**
+   - Whenever an `<Interaction>` links a source visual bound to `dsA` and a target visual bound to a different `dsB` (`src_ds != tgt_ds`), `<DataSourceMappings>` **must** declare a matching `<InternalDataSourceMapping source="dsA" target="dsB"/>` mapping the shared join column(s) (`PAM_ASSET_ID`, `PLANT`, etc.). Without it, clicks/prompts silently fail to filter the target visual.
+2. **Hidden `<Table>` Filter Columns (`va_table_filter_col_missing`):**
+   - When an `<Interaction type="filter">` targets a `<Table>` business item (`<InteractionElementReference purpose="target" ref="veXX" variable="bi780 bi779"/>` — VA serializes multi-column targets space-separated), **every** referenced `bi` token must exist in **both**:
+     1. The table's `ParentDataDefinition` `<Axis type="column">/<BusinessItem ref="bi780"/>`, **and**
+     2. The `<Table>`'s `<Columns>/<Column variable="bi780" .../>` (set `isVisible="false"` when the filter key should remain hidden from the table grid).
+   - Missing a target column from either `<Axis type="column">` or `<Columns>` causes table filtering to silently fail or raise VA data-request errors.

@@ -18,6 +18,7 @@ A CAF package is uniquely unforgiving: almost every defect imports cleanly (`HTT
 6. **Quote comma-separated multi-select and multi-period values with `%superq` / `%nrbquote`.** Both `MULTISELECT` tags and `STABLEPERIOD` multi-window strings (`W1,W2,W3`) contain literal commas. Unquoted `%scan(&G_PARAM., &i.)` splits on commas as macro argument delimiters! → See §8. **[VERIFIED]**
 7. **Never put `&amp;`, `&lt;`, `&gt;`, or `&quot;` in `*_vaoutput.template` labels/titles/attributes (Rule 14).** AIoT's Go backend entity-decodes `outputValue` on `POST .../outputs`, breaking XML parsing (`HTTP 400 errorCode 10759`) and showing `"Insufficient information to fulfill the request."` with `0` `/reportData/` requests! → See §13. **[VERIFIED]**
 8. **Enforce Single-Select Key Integrity, `errorCode 76250` Backfill & Post-Update Stale Reruns (Rule 15).** Never store comma-separated strings in `SINGLESELECT`/`DROPDOWN`, let `update_analysis_step_parameters_tool` backfill newly required defaults, and run `audit_iot_folder_analyses` + `rerun_iot_analyses_batch` after every active model update. → See §14. **[VERIFIED]**
+9. **Enforce Rule 16 Enlarge/Reduce Chrome, Gen 2 `<= 32`-Char Budget & AIoT Folder Hygiene.** Apply the 6-point Enlarge/Reduce recipe (`va_enlarge_controls_missing`), keep Gen 2 promoted table names `<Name>_<TBL>_<8HEX>` `<= 32` chars (`gen2_table_name_too_long`), wrap standalone dashboards in `dataSelectionRequired="false"` 1-step CAFs (`FLEET_CMD` pattern), and never place `/dataSelection/` or `/reports/` objects in AIoT project folders (`iot-analysis-api-icu.type.*.msg`). → See §15–§17. **[VERIFIED]**
 
 ---
 
@@ -54,7 +55,7 @@ Author each CAF analysis type in a clean, self-contained folder using `templates
 ## 3. Token/Producer Symmetry (`{{.TOKEN}}`)
 
 A VA report template reads `{{.TOKEN}}`. At report render time, Go `text/template` resolves `{{.TOKEN}}` from: **[VERIFIED]**
-1. **Step Output Parameters (`analysisStepOutputParams`):** Published by this step or an earlier step either declaratively via `%let g_output_table_N = lib.MEMBER;` + `%afi_caf_postprocess;` (Generation 2 — token is the **uppercase bare `MEMBER` name**, e.g. `work.Filtered` → `{{.FILTERED}}`), or explicitly via `PROC HTTP POST` to `/iotAnalysis/analyses/&G_INSTANCEID./steps/&G_ANALYSISID./outputParams` (Generation 1).
+1. **Step Output Parameters (`analysisStepOutputParams`):** Published by this step or an earlier step either declaratively via `%let g_output_table_N = lib.MEMBER;` + `%afi_caf_postprocess;` (Generation 2 — token is the **uppercase bare `MEMBER` name**, e.g. `work.Filtered` → `{{.FILTERED}}`), or explicitly via `PROC HTTP POST` to `/iotAnalysis/analyses/&G_INSTANCEID./steps/&G_ANALYSISID./outputParams` (Generation 1 — recognized directly by `validate_analysis_type_spec` without false-positive `"code declares no outputs"` warnings).
 2. **Step Input Parameters:** Any `<Parameter name="..."/>` declared on the step.
 3. **Ambient Framework Tokens:** `CASSERVERNAME`, `LOCALE`, `REPORT_THEME`, `REPORTVAR`, `__ANALYSISNAME__`, `USERTITLE`, `USERSUBTITLE`, `USERFOOTNOTE` (`caf_registry.AMBIENT_TOKENS`).
 4. **Companion Suffixes & Positional Aliases:** `_DESC`, `_LABEL`, `_FORMAT`, and `OUTPUTTABLENAME1`…`OUTPUTTABLENAME29` (`STANDARD` types).
@@ -65,7 +66,8 @@ Any unresolved `{{.TOKEN}}` renders a blank VA object with zero runtime error. A
 
 ## 4. CAS Output Table Naming (`<= 32` Chars) & Step 1 Pre-Cleanup
 
-1. **Strict Suffix & Length Rule:** Every table promoted or saved as `.sashdat` in `QASAnlOut` **must** be uppercase, `<= 32` characters total (SAS dataset name limit), and end strictly with `_&g_instance_nm` (where `&g_instance_nm` is the 8-char CRC32 hex `shortId`, e.g., `A995BD6E`). **[VERIFIED]**
+1. **Strict Suffix, Generation 2 Promotion Budget & Length Rule:** Every table promoted or saved as `.sashdat` in `QASAnlOut` **must** be uppercase, `<= 32` characters total (SAS dataset name limit), and end strictly with `_&g_instance_nm` (where `&g_instance_nm` is the 8-char CRC32 hex `shortId`, e.g., `A995BD6E`). **[VERIFIED]**
+   - **Generation 2 (`%afi_caf_postprocess`) Name Budget (`gen2_table_name_too_long`):** `%afi_caf_postprocess` promotes `%let g_output_table_N = <lib>.<TBL>;` into `QASAnlOut.<NAME>_<TBL>_<8HEX>`, consuming `len(NAME) + 1 + len(TBL) + 9` characters! If `len(NAME) + 1 + len(TBL) + 9 > 32`, SAS crashes with `ERROR: Invalid data set name` (`validate_analysis_type_spec` blocks this via rule `gen2_table_name_too_long`). For example, `FLEET_CMD` (`9` chars) leaves at most `32 - 9 - 1 - 9 = 13` chars for `<TBL>` (`work.STATUS` = `6`, `work.EPISODES` = `8` → `FLEET_CMD_EPISODES_<8HEX>` = `27 <= 32`).
    - **Good:** `ISOLATION_GIMPORTANCE_&g_instance_nm` (`30` chars), `ISOLATION_IDCP_CHB_M1_&g_instance_nm` (`30` chars).
    - **Bad:** `SVDD_&g_instance_nm._GIMPORTANCE` (`_&g_instance_nm` not last — breaks `%qas_cas_output_lifetime` cleanup), `ISOLATION_LONG_ASSET_NAME_AST2_&g_instance_nm` (`> 32` chars — fails with `ERROR: Invalid data set name`).
    - For per-asset model ASTOREs, hash asset IDs longer than 8 characters into a deterministic 8-char key (`substr(clean,1,4) || substr(CRC32(raw),1,4)` — see `templates/multistep_stableperiod_time_filter.sas`). **[VERIFIED]**
@@ -213,7 +215,53 @@ The AIoT mid-tier performs a single-pass, first-occurrence string replacement on
 
 ---
 
-## 15. References
+## 15. Rule 16 — Mandatory Object Enlarge / Reduce (`⤢` / `⤡`) Controls on Every CAF Visual
+
+Every primary visual object (`<Graph>` or `<Table>`, excluding supplemental/hidden tables and layout containers) in a CAF step's `*_vaoutput.template` **must** be enlargeable and reducible back using the standard CAF / SAS Visual Analytics maximize/restore icon (`⤢` / `⤡`) in the upper-right corner of the object. Reports freshly exported from `create_report` + `templatize_va_report` omit the required chrome by default (leaving `<Stylesheet><![CDATA[]]></Stylesheet>` empty, `theme="light2025"`, no `loadedFromXML`, and `isAutoLabel=true`), which suppresses or clips the upper-right Enlarge/Reduce icon in the embedded AIoT viewer! **[VERIFIED]**
+
+Always apply this **6-point Object Enlarge/Reduce Hardening Checklist** to every `*_vaoutput.template` before building the `.zip`:
+
+1. **`loadedFromXML` Report Property:** Inside `<Properties>`, include `<Property key="loadedFromXML">true</Property>` so AIoT's embedded Visual Analytics viewer activates full interactive object chrome and hover action bars.
+2. **Active AIoT Report Theme:** Inside `<MediaSchemes><MediaScheme name="ms1">`, replace any hardcoded theme (e.g., `theme="light2025"`) with `<BaseStylesheetResource theme="{{.REPORT_THEME}}"/>`.
+3. **Explicit `.ReportElementContainer` Padding for Every Primary Visual:** Never leave `<Stylesheet><![CDATA[]]></Stylesheet>` empty. Emit `#veXX .ReportElementContainer { padding: 7px; }` for **every** primary `<Graph>` and `<Table>` `name="veXX"` across every `<Section>` (omit supplemental `<Table>` IDs and `<VisualContainer>` IDs).
+4. **Dedicated Non-Auto Title Bar & Clean Label:** On every primary visual (`<Graph>` / `<Table>`), set `<Property key="isAutoLabel">false</Property>`, a clean human-readable `label="..."` (no auto-generated `"Dual axis time - DATETIME 1"` labels and no `&amp;` entities per Rule 14), and `<Title auto="false"><P><Span>...</Span></P></Title>` so Visual Analytics always renders the header bar where the upper-right `⤢` / `⤡` icon docks.
+5. **Standard `<Header>` Element:** Use plain `<Header>` (strip `location="top"` emitted by `create_report`).
+6. **Child-Matched `<Weights>`:** Ensure every `<ResponsiveLayout>` inside `<Section><Body><MediaContainer>` and `<Container>` declares exact `<Weight value="...%"/>` entries matching its child count across `mt5`, `mt4`, and `mt3` (summing to `100%`). → See `references/va_output_templates.md` §6 for the exact BIRD XML snippet, and validate statically against `va_enlarge_controls_missing`, `va_cross_ds_mapping_missing`, and `va_table_filter_col_missing`. **[VERIFIED]**
+
+---
+
+## 16. Standalone Dashboard / No-Data-Selection CAF Pattern (`dataSelectionRequired="false"`)
+
+When delivering a cross-plant, governance, or executive Visual Analytics report inside AIoT (such as `FLEET_CMD`, `WCBM_GOV`, or `EFX_*`), **never** drop a standalone VA report directly into an AIoT project folder. Instead, wrap it as a **1-step Generation 2 CAF** with `"data_selection_required": false`: **[VERIFIED]**
+
+1. **Model Configuration (`spec.json`):**
+   - Set `"data_selection_required": false`, `"type": "CUSTOM"`, `"key_group": "ASSET"` (or target domain), and a unique `"order_no"` (e.g., `FLEET_CMD` uses `29`, avoiding collisions with `SPECTROGRAM=27` and `Exploration_Pro=28`).
+   - Provide lightweight runtime toggles (e.g., `REBUILD_ROLLUP` checkbox, optional `PRIMARY_PREFIX` text input, `PRUNE_ORPHANS` checkbox) — zero `STABLEPERIOD` or `RESTAPI` Data Selection lookups required.
+2. **Generation 2 Table Length Budget (`gen2_table_name_too_long`):**
+   - `%afi_caf_postprocess` promotes `work.<TBL>` to `QASAnlOut.<NAME>_<TBL>_<8HEX>`. Keep `len(NAME) + 1 + len(TBL) + 9 <= 32` (validated statically as a blocking error by `gen2_table_name_too_long`).
+3. **Creating Instances via MCP (`create_iot_analysis_tool`):**
+   - Pass `data_selection_id=None` cleanly: `create_iot_analysis_tool(name="QC_Fleet_Anomaly_Command_Center", model_name="FLEET_CMD", data_selection_id=None, folder_id="<project-folder-uuid>")`.
+4. **Hardened Multi-Page BIRD XML (`FLEET_CMD_1_vaoutput.template`):**
+   - Apply Rule 14 (no `&amp;`/`&lt;`/`&gt;`/`&quot;`), Rule 16 (6-point Enlarge/Reduce `⤢`/`⤡` chrome via `va_enlarge_controls_missing`), explicit `<InternalDataSourceMapping>` (`va_cross_ds_mapping_missing`), and visible/hidden `<Table>` filter columns in `<Axis type="column">` + `<Columns>` (`va_table_filter_col_missing`).
+
+---
+
+## 17. AIoT Project Folder Hygiene (`iot-analysis-api-icu.type.*.msg`)
+
+When AIoT's browser UI opens a project folder, it issues `POST /iotAnalysis/folderMembers` with `{"resources": ["<folder_id>"]}`: **[VERIFIED]**
+
+1. **Never Add `/dataSelection/` or `/reports/` Objects to AIoT Project Folders:**
+   - Adding a Data Selection reference or a standalone VA report into an AIoT project folder causes `POST /iotAnalysis/folderMembers` to emit broken UI rows whose `displayType` is `iot-analysis-api-icu.type.dataselection.msg` or `iot-analysis-api-icu.type.report.msg`.
+   - Data Selections belong strictly as `type="child"` items in `My Folder` (`@myFolder`); AIoT automatically links and surfaces them under `Type = Data Selection` via `analysis.dataSelectionId`.
+   - `add_folder_member_tool` emits an explicit guardrail warning whenever targeting a non-`@myFolder` folder with `/dataSelection/` or `/reports/` URIs.
+2. **Detecting & Remediating Broken ICU Entries:**
+   - Run `audit_iot_folder_analyses(folder_id="<uuid>")` — it queries `POST /iotAnalysis/folderMembers` and returns `broken_icu_members` (with `broken_icu_count` and per-item remediation hints).
+   - Remove stray Data Selection references with `remove_folder_member_tool(folder_id, member_id)`.
+   - **Never `DELETE` a `type="child"` VA report** to move it — relocate standalone VA reports safely to `My Folder` (`@myFolder` or its UUID) via `move_folder_member_tool(src_folder_id, member_id, target_folder_id)` (atomic `GET` + `PUT` with `If-Match`), and wrap the dashboard in a 1-step `dataSelectionRequired="false"` CAF inside the AIoT project folder.
+
+---
+
+## 18. References
 
 - Deep-dive topics in this domain: `references/aiot_platform_and_etl.md`, `references/anomaly_caf_design_and_patterns.md`, `references/ui_lookups_and_interactions.md`, `references/sas_cas_plumbing.md`, `references/va_output_templates.md`, `references/troubleshooting.md`, `references/case_study_isolation_forest.md`.
 - Companion skills: `sas-anomaly` (`read_knowledge_topic(domain="anomaly", topic="SKILL")`) and `sas-va` (`read_knowledge_topic(domain="va", topic="SKILL")`).

@@ -293,6 +293,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "delete_iot_analysis_tool",
         "delete_launcher_tool",
         "delete_project_tool",
+        "move_folder_member_tool",
         "remove_folder_member_tool",
         "drop_table_from_memory",
         "generate_forecast_plot",
@@ -474,6 +475,7 @@ IDEMPOTENT_WRITE_TOOLS: frozenset[str] = frozenset(
         "reset_compute_session",
         "delete_compute_session",  # a second delete finds it gone and says so
         "promote_table_to_memory",
+        "move_folder_member_tool",
         "update_data_selection_filters_tool",
         "update_glossary_term",
         "delete_glossary_term",

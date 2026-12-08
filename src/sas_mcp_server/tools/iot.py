@@ -574,20 +574,20 @@ async def get_iot_analysis(analysis_id: str, token: str) -> dict:
 async def create_iot_analysis(
     name: str,
     model_name: str,
-    data_selection_id: str,
+    data_selection_id: str | None,
     token: str,
-    folder_id: str = None,  # pyright: ignore
-    parent_instance_id: str = None,  # pyright: ignore
-    parent_step_id: str = None,  # pyright: ignore
-    subset_group_name: str = None,  # pyright: ignore
-    filter_criteria: list = None  # pyright: ignore
+    folder_id: str | None = None,
+    parent_instance_id: str | None = None,
+    parent_step_id: str | None = None,
+    subset_group_name: str | None = None,
+    filter_criteria: list | None = None,
 ) -> dict:
     """Creates a new IoT analysis instance."""
     async with make_client(token) as client:
-        body = {
+        body: dict[str, Any] = {
             "name": name,
             "modelName": model_name,
-            "dataSelectionId": data_selection_id
+            "dataSelectionId": data_selection_id or "",
         }
         if folder_id:
             body["folderID"] = folder_id
@@ -598,7 +598,7 @@ async def create_iot_analysis(
         if subset_group_name:
             body["subsetGroupName"] = subset_group_name
         if filter_criteria:
-            body["filterCriteria"] = filter_criteria  # pyright: ignore
+            body["filterCriteria"] = filter_criteria
         
         # Wrapped in a collection for this particular endpoint
         collection_body = {
@@ -1037,6 +1037,63 @@ async def remove_folder_member(folder_id: str, member_id: str, token: str) -> No
     """
     async with make_client(token) as client:
         await _delete_resource(f"/folders/folders/{folder_id}/members/{member_id}", client)
+
+
+async def move_folder_member(
+    src_folder_id: str,
+    member_id: str,
+    target_folder_id: str,
+    token: str,
+) -> dict[str, Any]:
+    """Moves a folder member from *src_folder_id* to *target_folder_id* via GET + ETag + PUT.
+
+    Never deletes the member or underlying object; updates ``parentFolderUri`` in place.
+    """
+    src_id = src_folder_id.strip().removeprefix("/folders/folders/")
+    raw_target = target_folder_id.strip()
+    target_id_only = raw_target.removeprefix("/folders/folders/")
+    member_url = f"{VIYA_ENDPOINT}/folders/folders/{src_id}/members/{member_id}"
+
+    async with make_client(token) as client:
+        if target_id_only == "@myFolder":
+            my_resp = await client.get(
+                f"{VIYA_ENDPOINT}/folders/folders/@myFolder",
+                headers={"Accept": "application/vnd.sas.content.folder+json, application/json"},
+            )
+            if my_resp.status_code == 200:
+                resolved_id = (my_resp.json() or {}).get("id")
+                target_uri = f"/folders/folders/{resolved_id}" if resolved_id else "/folders/folders/@myFolder"
+            else:
+                target_uri = "/folders/folders/@myFolder"
+        else:
+            target_uri = raw_target if raw_target.startswith("/folders/folders/") else f"/folders/folders/{raw_target}"
+
+        get_resp = await client.get(
+            member_url,
+            headers={"Accept": "application/vnd.sas.content.folder.member+json, application/json"},
+        )
+        get_resp.raise_for_status()
+        etag = get_resp.headers.get("etag") or get_resp.headers.get("ETag") or "*"
+        payload = dict(get_resp.json())
+        payload["parentFolderUri"] = target_uri
+
+        put_resp = await client.put(
+            member_url,
+            json=payload,
+            headers={
+                "If-Match": etag,
+                "Content-Type": "application/vnd.sas.content.folder.member+json",
+                "Accept": "application/vnd.sas.content.folder.member+json, application/json",
+            },
+        )
+        put_resp.raise_for_status()
+        return {
+            "status": "moved",
+            "src_folder_id": src_id,
+            "member_id": member_id,
+            "target_folder_uri": target_uri,
+            "member": put_resp.json() if put_resp.content else payload,
+        }
 
 
 async def delete_folder(folder_id: str, token: str, recursive: bool = False) -> None:
@@ -1988,21 +2045,22 @@ def register(
     async def create_iot_analysis_tool(
         name: str,
         model_name: str,
-        data_selection_id: str,
         ctx: Context,
-        folder_id: str = None,  # pyright: ignore
-        parent_instance_id: str = None,  # pyright: ignore
-        parent_step_id: str = None,  # pyright: ignore
-        subset_group_name: str = None,  # pyright: ignore
-        filter_criteria: list = None  # pyright: ignore
+        data_selection_id: str | None = None,
+        folder_id: str | None = None,
+        parent_instance_id: str | None = None,
+        parent_step_id: str | None = None,
+        subset_group_name: str | None = None,
+        filter_criteria: list | None = None,
     ) -> dict:
         """
         Creates a new IoT analysis instance.
 
         Args:
             name (str): Name for the new analysis.
-            model_name (str): Name of the analysis model (e.g., 'EXPLORATION_ASSET').
-            data_selection_id (str): ID of the data selection to associate.
+            model_name (str): Name of the analysis model (e.g., 'EXPLORATION_ASSET', 'FLEET_CMD').
+            data_selection_id (str, optional): ID of the data selection to associate. Omit (or None) for
+                ``dataSelectionRequired=false`` CAFs (e.g., ``FLEET_CMD``, ``WCBM_GOV``).
             folder_id (str): Optional ID of the project folder to create the analysis in.
             parent_instance_id (str): Optional parent analysis instance ID for hierarchical linking.
             parent_step_id (str): Optional parent analysis step ID for hierarchical linking.
@@ -2501,8 +2559,25 @@ def register(
         """
         logger.info("--- TOOL USED: add_folder_member (%s <- %s) ---", folder_id, member_uri)
         token = await get_token(ctx)
-        return await add_folder_member(folder_id, member_uri, token, name=name,
-                                       member_type=member_type, content_type=content_type)
+        res = await add_folder_member(folder_id, member_uri, token, name=name,
+                                      member_type=member_type, content_type=content_type)
+        norm_folder = (folder_id or "").strip().lower()
+        is_non_myfolder = norm_folder not in {"@myfolder", "/folders/folders/@myfolder", "my folder", "~"}
+        uri_norm = (member_uri or "").strip()
+        if is_non_myfolder and (
+            uri_norm.startswith("/dataSelection/") or uri_norm.startswith("/reports/")
+        ):
+            out: dict[str, Any] = dict(res) if isinstance(res, dict) else {"result": res}
+            out["warning"] = (
+                f"Adding '{uri_norm}' into AIoT project folder '{folder_id}' triggers "
+                "broken 'iot-analysis-api-icu.type.*.msg' entries in AIoT's UI "
+                "(POST /iotAnalysis/folderMembers). Data Selections belong in My Folder "
+                "(analysis.dataSelectionId surfaces them automatically), and standalone "
+                "VA reports should live in My Folder and be wrapped in a 1-step "
+                "dataSelectionRequired=false CAF (FLEET_CMD pattern)."
+            )
+            return out
+        return res
 
     @mcp.tool()
     async def remove_folder_member_tool(folder_id: str, member_id: str, ctx: Context) -> str:
@@ -2518,6 +2593,24 @@ def register(
         token = await get_token(ctx)
         await remove_folder_member(folder_id, member_id, token)
         return f"Member {member_id} removed from folder {folder_id}."
+
+    @mcp.tool()
+    async def move_folder_member_tool(
+        src_folder_id: str,
+        member_id: str,
+        target_folder_id: str,
+        ctx: Context,
+    ) -> dict[str, Any]:
+        """Moves a folder member to another Viya folder via GET + ETag + PUT (never deletes).
+
+        Args:
+            src_folder_id (str): Source folder ID (or ``/folders/folders/<id>``).
+            member_id (str): Folder member record ID (from ``list_folders_and_projects_tool``).
+            target_folder_id (str): Target folder ID, URI, or ``@myFolder``.
+        """
+        logger.info("--- TOOL USED: move_folder_member (%s/%s -> %s) ---", src_folder_id, member_id, target_folder_id)
+        token = await get_token(ctx)
+        return await move_folder_member(src_folder_id, member_id, target_folder_id, token)
 
     @mcp.tool()
     async def delete_folder_tool(folder_id: str, ctx: Context = None,  # pyright: ignore
@@ -4936,22 +5029,6 @@ def register(
                 await asyncio.sleep(poll_interval)
                 poll_interval = min(poll_interval * 1.5, 10.0)
                 
-            if folder_id:
-                member_body = {
-                    "name": new_name,
-                    "uri": f"/dataSelection/dataSelections/{new_ds_id}",
-                    "contentType": "application/vnd.sas.data.selection",
-                    "type": "reference"
-                }
-                await client.post(
-                    f"{VIYA_ENDPOINT}/folders/folders/{folder_id}/members",
-                    json=member_body,
-                    headers={
-                        "Content-Type": "application/vnd.sas.drive.member+json",
-                        "Accept": "application/vnd.sas.drive.member+json"
-                    }
-                )
-            
             return {
                 "status": "success",
                 "data_selection_id": new_ds_id,
@@ -7555,22 +7632,6 @@ def register(
                     raise TimeoutError(f"Data selection launch {launch_id} timed out")
                 await asyncio.sleep(poll_interval)
                 poll_interval = min(poll_interval * 1.5, 10.0)
-
-            if folder_id:
-                member_body = {
-                    "name": new_name,
-                    "uri": f"/dataSelection/dataSelections/{new_ds_id}",
-                    "contentType": "application/vnd.sas.data.selection",
-                    "type": "reference",
-                }
-                await client.post(
-                    f"{VIYA_ENDPOINT}/folders/folders/{folder_id}/members",
-                    json=member_body,
-                    headers={
-                        "Content-Type": "application/vnd.sas.drive.member+json",
-                        "Accept": "application/vnd.sas.drive.member+json",
-                    },
-                )
 
         verification_analyses: list[dict[str, Any]] = []
         if folder_id and create_verification_detail_table:

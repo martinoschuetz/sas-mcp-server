@@ -284,6 +284,44 @@ def _find_image_href(job_data: dict[str, Any]) -> str | None:
     return None
 
 
+def _extract_section_image_hrefs(detail_data: dict[str, Any]) -> dict[int, str]:
+    """Map 0-based section index -> ``rel='image'`` href from a ``/reportImages/jobs`` payload.
+
+    Indexes ``detail_data["images"]`` by explicit ``sectionIndex`` (falling back
+    to list position when ``sectionIndex`` is absent) and falls back to top-level
+    ``links`` (mapped to section ``0``) for single-section payloads/mocks that
+    omit ``images``.
+    """
+    section_hrefs: dict[int, str] = {}
+    for pos, entry in enumerate(detail_data.get("images") or []):
+        if not isinstance(entry, dict):
+            continue
+        raw_idx = entry.get("sectionIndex")
+        if raw_idx is not None:
+            try:
+                sec_idx = int(raw_idx)
+            except (TypeError, ValueError):
+                sec_idx = pos
+        else:
+            sec_idx = pos
+        for link in entry.get("links") or []:
+            if isinstance(link, dict) and link.get("rel") == "image":
+                href = link.get("href") or link.get("uri")
+                if href:
+                    section_hrefs[sec_idx] = str(href)
+                    break
+
+    if not section_hrefs:
+        for link in detail_data.get("links") or []:
+            if isinstance(link, dict) and link.get("rel") == "image":
+                href = link.get("href") or link.get("uri")
+                if href:
+                    section_hrefs[0] = str(href)
+                    break
+
+    return section_hrefs
+
+
 def _parse_job_state(resp: httpx.Response) -> str:
     text = (resp.text or "").strip()
     if text.startswith("{"):
@@ -305,7 +343,7 @@ async def verify_report_rendering_helper(
     poll_interval_s: float = 0.5,
     max_polls: int = 120,
 ) -> dict[str, Any]:
-    """Render each requested section via ``/reportImages/jobs`` and scan SVGs for VA errors."""
+    """Render all sections via one ``perSection`` ``/reportImages/jobs`` call and scan SVGs for VA errors."""
     content_resp = await client.get(
         f"{VIYA_ENDPOINT}/reports/reports/{report_id}/content",
         headers={"Accept": REPORT_CONTENT_XML_MEDIA_TYPE},
@@ -319,89 +357,95 @@ async def verify_report_rendering_helper(
         else list(sections)
     )
 
-    section_results: list[dict[str, Any]] = []
-    for idx in target_indices:
-        label = all_sections[idx]["label"] if 0 <= idx < len(all_sections) else f"Section {idx}"
-        job_resp = await client.post(
-            f"{VIYA_ENDPOINT}/reportImages/jobs",
-            json={
-                "reportUri": f"/reports/reports/{report_id}",
-                "layoutType": "entireSection",
-                "selectionType": "perSection",
-                "sectionIndex": idx,
-                "size": size,
-            },
-            headers={
-                "Content-Type": "application/vnd.sas.report.images.job.request+json",
-                "Accept": "application/vnd.sas.report.images.job+json, application/json",
-            },
+    def _label_for(idx: int) -> str:
+        return all_sections[idx]["label"] if 0 <= idx < len(all_sections) else f"Section {idx}"
+
+    job_resp = await client.post(
+        f"{VIYA_ENDPOINT}/reportImages/jobs",
+        json={
+            "reportUri": f"/reports/reports/{report_id}",
+            "layoutType": "entireSection",
+            "selectionType": "perSection",
+            "size": size,
+        },
+        headers={
+            "Content-Type": "application/vnd.sas.report.images.job.request+json",
+            "Accept": "application/vnd.sas.report.images.job+json, application/json",
+        },
+    )
+    raise_for_viya_status(job_resp)
+    job_data = job_resp.json()
+    job_id = job_data.get("id", "")
+    state = str(job_data.get("state", "")).strip().lower()
+
+    polls = 0
+    while state not in {"completed", "failed", "canceled", "cancelled"} and polls < max_polls:
+        if poll_interval_s > 0:
+            await asyncio.sleep(poll_interval_s)
+        state_resp = await client.get(
+            f"{VIYA_ENDPOINT}/reportImages/jobs/{job_id}/state",
+            headers={"Accept": "text/plain, application/json"},
         )
-        raise_for_viya_status(job_resp)
-        job_data = job_resp.json()
-        job_id = job_data.get("id", "")
-        state = str(job_data.get("state", "")).strip().lower()
+        raise_for_viya_status(state_resp)
+        state = _parse_job_state(state_resp)
+        polls += 1
 
-        polls = 0
-        while state not in {"completed", "failed", "canceled", "cancelled"} and polls < max_polls:
-            if poll_interval_s > 0:
-                await asyncio.sleep(poll_interval_s)
-            state_resp = await client.get(
-                f"{VIYA_ENDPOINT}/reportImages/jobs/{job_id}/state",
-                headers={"Accept": "text/plain, application/json"},
-            )
-            raise_for_viya_status(state_resp)
-            state = _parse_job_state(state_resp)
-            polls += 1
-
-        if state != "completed":
+    section_results: list[dict[str, Any]] = []
+    if state != "completed":
+        term_state = state or "timeout"
+        for idx in target_indices:
             section_results.append(
                 {
                     "index": idx,
-                    "label": label,
-                    "state": state or "timeout",
+                    "label": _label_for(idx),
+                    "state": term_state,
                     "svg_bytes": 0,
-                    "error_hits": [f"job_{state or 'timeout'}"],
+                    "error_hits": [f"job_{term_state}"],
                     "snippets": [],
                 }
             )
-            continue
-
-        image_href = _find_image_href(job_data)
-        if not image_href and job_id:
+    else:
+        detail_data = job_data
+        section_hrefs = _extract_section_image_hrefs(detail_data)
+        if job_id and any(idx not in section_hrefs for idx in target_indices):
             detail_resp = await client.get(
                 f"{VIYA_ENDPOINT}/reportImages/jobs/{job_id}",
                 headers={"Accept": "application/vnd.sas.report.images.job+json, application/json"},
             )
             raise_for_viya_status(detail_resp)
-            image_href = _find_image_href(detail_resp.json())
+            detail_data = detail_resp.json()
+            section_hrefs = _extract_section_image_hrefs(detail_data)
 
-        if not image_href:
+        for idx in target_indices:
+            label = _label_for(idx)
+            image_href = section_hrefs.get(idx)
+            if not image_href:
+                section_results.append(
+                    {
+                        "index": idx,
+                        "label": label,
+                        "state": "completed",
+                        "svg_bytes": 0,
+                        "error_hits": ["missing_image_link"],
+                        "snippets": [],
+                    }
+                )
+                continue
+
+            image_url = image_href if image_href.startswith("http") else f"{VIYA_ENDPOINT}{image_href}"
+            svg_resp = await client.get(image_url, headers={"Accept": "image/svg+xml, */*"})
+            raise_for_viya_status(svg_resp)
+            error_hits, snippets = scan_svg_for_errors(svg_resp.text)
             section_results.append(
                 {
                     "index": idx,
                     "label": label,
                     "state": "completed",
-                    "svg_bytes": 0,
-                    "error_hits": ["missing_image_link"],
-                    "snippets": [],
+                    "svg_bytes": len(svg_resp.content),
+                    "error_hits": error_hits,
+                    "snippets": snippets,
                 }
             )
-            continue
-
-        image_url = image_href if image_href.startswith("http") else f"{VIYA_ENDPOINT}{image_href}"
-        svg_resp = await client.get(image_url, headers={"Accept": "image/svg+xml, */*"})
-        raise_for_viya_status(svg_resp)
-        error_hits, snippets = scan_svg_for_errors(svg_resp.text)
-        section_results.append(
-            {
-                "index": idx,
-                "label": label,
-                "state": "completed",
-                "svg_bytes": len(svg_resp.content),
-                "error_hits": error_hits,
-                "snippets": snippets,
-            }
-        )
 
     failed_sections = [
         s["index"] for s in section_results if s["state"] != "completed" or bool(s["error_hits"])

@@ -19,7 +19,7 @@ from ..config import VIYA_ENDPOINT
 _TRAILING_INT_RE = re.compile(r"(\d+)$")
 _UNRESOLVED_TOKEN_RE = re.compile(r"\{\{[^}]*\}\}")
 _EMPTY_TABLE_RE = re.compile(r"""\btable\s*=\s*(?:""|'')""")
-_SAS_LOG_ERROR_RE = re.compile(r"(?:^\s*ERROR(?:\s+\d+-\d+)?\s*:|\bERROR:)", re.IGNORECASE)
+_SAS_LOG_ERROR_RE = re.compile(r"^\s*ERROR(?:\s+\d+-\d+)?\s*:", re.IGNORECASE)
 _JOB_ID_FROM_HREF_RE = re.compile(r"/jobExecution/jobs/([^/?#]+)")
 _ANALYSIS_ID_FROM_URI_RE = re.compile(r"/iotAnalysis/analyses/([^/?#]+)")
 
@@ -697,7 +697,12 @@ async def _get_cached_model_meta(
         if include_detail:
             resp_meta = await client.get(
                 _url(client, f"/iotAnalysisModels/models/{model_name}"),
-                headers={"Accept": "application/vnd.sas.iot.analysis.model.detail+json, application/json"},
+                headers={
+                    "Accept": (
+                        "application/vnd.sas.iot.analysis.model+json, "
+                        "application/vnd.sas.iot.analysis.model.detail+json, application/json"
+                    )
+                },
             )
             if resp_meta.status_code == 200:
                 try:
@@ -724,6 +729,68 @@ async def _get_cached_model_meta(
         return entry
 
 
+async def _detect_broken_icu_members(
+    client: httpx.AsyncClient,
+    folder_id: str,
+) -> list[dict[str, Any]]:
+    """Query ``POST /iotAnalysis/folderMembers`` for ``iot-analysis-api-icu.*`` broken folder entries."""
+    try:
+        resp = await client.post(
+            _url(client, "/iotAnalysis/folderMembers"),
+            json={"resources": [folder_id]},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/vnd.sas.collection+json, application/json",
+            },
+        )
+    except httpx.HTTPError:
+        return []
+    if resp.status_code != 200:
+        return []
+    try:
+        body = resp.json()
+    except ValueError:
+        return []
+    items = (body.get("items") or []) if isinstance(body, dict) else []
+    broken: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        display_type = str(item.get("displayType") or "").strip()
+        if not display_type.startswith("iot-analysis-api-icu."):
+            continue
+        item_type = str(item.get("type") or "")
+        dt_lower = display_type.lower()
+        type_lower = item_type.lower()
+        if "dataselection" in dt_lower or type_lower == "dataselection":
+            remediation = (
+                "Remove the redundant folder member via remove_folder_member_tool; "
+                "AIoT links Data Selections automatically via analysis.dataSelectionId "
+                "while keeping them owned in My Folder."
+            )
+        elif "report" in dt_lower or type_lower == "report":
+            remediation = (
+                "Move the standalone VA report to My Folder via move_folder_member_tool "
+                "and wrap it in a 1-step dataSelectionRequired=false CAF (e.g. FLEET_CMD) "
+                "inside the AIoT project folder."
+            )
+        else:
+            remediation = (
+                "Remove or move this unsupported folder member out of the AIoT project folder "
+                "to clear the broken iot-analysis-api-icu entry."
+            )
+        broken.append(
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or ""),
+                "type": item_type,
+                "displayType": display_type,
+                "remediation": remediation,
+            }
+        )
+    return broken
+
+
 async def audit_folder_analyses(
     client: httpx.AsyncClient,
     folder_id: str,
@@ -733,7 +800,10 @@ async def audit_folder_analyses(
     max_concurrency: int = 8,
 ) -> dict[str, Any]:
     """Audit every AIoT analysis in *folder_id* for staleness, step status, required params, XML, and lookups."""
-    entries = await _list_folder_analysis_ids(client, folder_id)
+    entries, broken_icu_members = await asyncio.gather(
+        _list_folder_analysis_ids(client, folder_id),
+        _detect_broken_icu_members(client, folder_id),
+    )
     sem = asyncio.Semaphore(max(1, int(max_concurrency)))
     model_cache: dict[str, dict[str, Any]] = {}
     model_locks: dict[str, asyncio.Lock] = {}
@@ -868,6 +938,8 @@ async def audit_folder_analyses(
         "failed_steps": sum(1 for a in analyses_out if a["failed_steps"]),
         "xml_invalid": sum(1 for a in analyses_out if a["output_xml_issues"]),
         "lookup_broken": sum(1 for a in analyses_out if a["lookup_issues"]),
+        "broken_icu_members": broken_icu_members,
+        "broken_icu_count": len(broken_icu_members),
         "analyses": analyses_out,
     }
 

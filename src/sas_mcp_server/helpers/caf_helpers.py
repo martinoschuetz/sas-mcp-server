@@ -1207,6 +1207,220 @@ def validate_va_template_xml(
                 )
             break
 
+        if kind.upper() == "CUSTOM":
+            supplemental_ids: set[str] = set()
+            for el in root.iter():
+                if _local_tag(el.tag) == "Graph":
+                    supp = el.get("supplementalVisuals") or ""
+                    for tok in re.split(r"[\s,]+", supp.strip()):
+                        if tok:
+                            supplemental_ids.add(tok)
+
+            primary_visuals: list[ET.Element] = []
+            for el in root.iter():
+                tag = _local_tag(el.tag)
+                if tag == "Graph":
+                    primary_visuals.append(el)
+                elif tag == "Table":
+                    tname = (el.get("name") or "").strip()
+                    if tname not in supplemental_ids:
+                        primary_visuals.append(el)
+
+            if primary_visuals:
+                has_loaded_from_xml = any(
+                    _local_tag(prop.tag) == "Property"
+                    and prop.get("key") == "loadedFromXML"
+                    and (prop.text or "").strip().lower() == "true"
+                    for props_el in root.iter()
+                    if _local_tag(props_el.tag) == "Properties"
+                    for prop in props_el
+                )
+                stylesheet_text = "\n".join(
+                    (el.text or "")
+                    for el in root.iter()
+                    if _local_tag(el.tag) == "Stylesheet"
+                )
+                missing_css: list[str] = []
+                missing_title: list[str] = []
+                for vis in primary_visuals:
+                    ve_name = (vis.get("name") or "").strip()
+                    if not ve_name or not re.search(
+                        rf"#\b{re.escape(ve_name)}\b\s+\.ReportElementContainer\b",
+                        stylesheet_text,
+                    ):
+                        missing_css.append(ve_name or "<unnamed>")
+                    has_title = any(
+                        _local_tag(child.tag) == "Title"
+                        and (child.get("auto") or "").strip().lower() == "false"
+                        for child in vis
+                    )
+                    if not has_title:
+                        missing_title.append(ve_name or "<unnamed>")
+
+                missing_parts: list[str] = []
+                if not has_loaded_from_xml:
+                    missing_parts.append("missing loadedFromXML=true")
+                if missing_css:
+                    missing_parts.append(f"missing .ReportElementContainer CSS for {missing_css}")
+                if missing_title:
+                    missing_parts.append(f'missing <Title auto="false"> on {missing_title}')
+
+                if missing_parts and not any(i.get("rule") == "va_enlarge_controls_missing" for i in issues):
+                    issues.append(
+                        {
+                            "severity": "warning",
+                            "where": where,
+                            "rule": "va_enlarge_controls_missing",
+                            "message": (
+                                "Enlarge/Reduce controls incomplete: "
+                                + "; ".join(missing_parts)
+                                + ". Add loadedFromXML=true, #veXX .ReportElementContainer CSS, "
+                                'and <Title auto="false"> on every primary visual.'
+                            ),
+                        }
+                    )
+
+        # Cross-datasource interaction mapping check (va_cross_ds_mapping_missing)
+        dd_to_ds: dict[str, str] = {}
+        for el in root.iter():
+            tag = _local_tag(el.tag)
+            if tag in {"DataDefinition", "ParentDataDefinition"}:
+                dd_name = (el.get("name") or "").strip()
+                ds_name = (el.get("dataSource") or "").strip()
+                if dd_name and ds_name:
+                    dd_to_ds[dd_name] = ds_name
+
+        ve_to_ds: dict[str, str] = {}
+        for ve_container in root.iter():
+            if _local_tag(ve_container.tag) != "VisualElements":
+                continue
+            for el in ve_container:
+                ve_name = (el.get("name") or "").strip()
+                dd_ref = (el.get("data") or "").strip()
+                if ve_name and dd_ref:
+                    ds_name = dd_to_ds.get(dd_ref, "")
+                    if ds_name:
+                        ve_to_ds[ve_name] = ds_name
+
+        ds_mappings: set[tuple[str, str]] = set()
+        for dsm in root.iter():
+            if _local_tag(dsm.tag) != "DataSourceMappings":
+                continue
+            for mapping in dsm:
+                if _local_tag(mapping.tag) == "InternalDataSourceMapping":
+                    src = (mapping.get("source") or "").strip()
+                    tgt = (mapping.get("target") or "").strip()
+                    if src and tgt:
+                        ds_mappings.add((src, tgt))
+
+        # Hidden table filter column check prep (va_table_filter_col_missing)
+        pdd_col_refs: dict[str, set[str]] = {}
+        for pdd in root.iter():
+            if _local_tag(pdd.tag) != "ParentDataDefinition":
+                continue
+            pdd_name = (pdd.get("name") or "").strip()
+            if not pdd_name:
+                continue
+            refs: set[str] = set()
+            for axis in pdd.iter():
+                if _local_tag(axis.tag) == "Axis" and (axis.get("type") or "").strip().lower() == "column":
+                    for bi in axis:
+                        if _local_tag(bi.tag) == "BusinessItem":
+                            ref = (bi.get("ref") or "").strip()
+                            if ref:
+                                refs.add(ref)
+            pdd_col_refs[pdd_name] = refs
+
+        table_info: dict[str, tuple[str, set[str]]] = {}
+        for tbl_el in root.iter():
+            if _local_tag(tbl_el.tag) != "Table":
+                continue
+            tname = (tbl_el.get("name") or "").strip()
+            if not tname:
+                continue
+            tdata = (tbl_el.get("data") or "").strip()
+            col_vars: set[str] = set()
+            for cols_el in tbl_el:
+                if _local_tag(cols_el.tag) == "Columns":
+                    for col_el in cols_el:
+                        if _local_tag(col_el.tag) == "Column":
+                            var = (col_el.get("variable") or "").strip()
+                            if var:
+                                col_vars.add(var)
+            table_info[tname] = (tdata, col_vars)
+
+        for inter in root.iter():
+            if _local_tag(inter.tag) != "Interaction":
+                continue
+            inter_name = (inter.get("name") or "?").strip()
+            inter_type = (inter.get("type") or "").strip().lower()
+            src_refs: list[str] = []
+            tgt_els: list[ET.Element] = []
+            for ref_el in inter.iter():
+                if _local_tag(ref_el.tag) != "InteractionElementReference":
+                    continue
+                purpose = (ref_el.get("purpose") or "").strip().lower()
+                if purpose == "source":
+                    sref = (ref_el.get("ref") or "").strip()
+                    if sref:
+                        src_refs.append(sref)
+                elif purpose == "target":
+                    tgt_els.append(ref_el)
+
+            for src_ve in src_refs:
+                for tgt_el in tgt_els:
+                    tgt_ve = (tgt_el.get("ref") or "").strip()
+                    src_ds = ve_to_ds.get(src_ve, "")
+                    tgt_ds = ve_to_ds.get(tgt_ve, "")
+                    if src_ds and tgt_ds and src_ds != tgt_ds and (src_ds, tgt_ds) not in ds_mappings:
+                        issues.append(
+                            {
+                                "severity": "warning",
+                                "where": where,
+                                "rule": "va_cross_ds_mapping_missing",
+                                "interaction": inter_name,
+                                "source_visual": src_ve,
+                                "source_ds": src_ds,
+                                "target_visual": tgt_ve,
+                                "target_ds": tgt_ds,
+                                "message": (
+                                    f"Interaction '{inter_name}' links {src_ve} ({src_ds}) -> "
+                                    f"{tgt_ve} ({tgt_ds}) across different data sources without an "
+                                    f'<InternalDataSourceMapping source="{src_ds}" target="{tgt_ds}"/> '
+                                    "under <DataSourceMappings>."
+                                ),
+                            }
+                        )
+
+            if inter_type == "filter":
+                for tgt_el in tgt_els:
+                    tgt_ve = (tgt_el.get("ref") or "").strip()
+                    if tgt_ve not in table_info:
+                        continue
+                    tdata, col_vars = table_info[tgt_ve]
+                    axis_refs = pdd_col_refs.get(tdata, set())
+                    raw_vars = (tgt_el.get("variable") or "").split()
+                    missing_bis = [
+                        bi for bi in raw_vars if bi not in axis_refs or bi not in col_vars
+                    ]
+                    if missing_bis:
+                        issues.append(
+                            {
+                                "severity": "warning",
+                                "where": where,
+                                "rule": "va_table_filter_col_missing",
+                                "interaction": inter_name,
+                                "table": tgt_ve,
+                                "missing_variables": missing_bis,
+                                "message": (
+                                    f"Filter interaction '{inter_name}' targets table '{tgt_ve}' "
+                                    f"on variable(s) {missing_bis}, which must appear in both the "
+                                    'table\'s <ParentDataDefinition>/<Axis type="column"> and its '
+                                    '<Columns>/<Column variable="..."/>.'
+                                ),
+                            }
+                        )
+
     return issues
 
 
@@ -1437,13 +1651,38 @@ def validate_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
                         )
 
         code = _pick(step, "code", default="") or ""
-        if code and kind == "CUSTOM" and "%afi_caf_postprocess" not in code and "%anl_driver" not in code:
+        has_declarative = "%afi_caf_postprocess" in code or "%anl_driver" in code
+        produced = code_tokens(code)
+        has_output_params = (
+            bool(produced["explicit"])
+            or publishes_dynamically(code)
+            or ("outputparams" in code.lower() and "proc http" in code.lower())
+        )
+        if code and kind == "CUSTOM" and not (has_declarative or has_output_params):
             add(
                 "warning",
                 where,
-                "code declares no outputs: without %afi_caf_postprocess (or %anl_driver) nothing "
-                "is promoted to QASANLOUT and every template token stays unresolved.",
+                "code declares no outputs: without %afi_caf_postprocess (or %anl_driver) or "
+                "PROC HTTP outputParams nothing is promoted to QASANLOUT and every template "
+                "token stays unresolved.",
             )
+        if code and "%afi_caf_postprocess" in code:
+            for _, value in OUTPUT_TABLE_RE.findall(code):
+                tbl = value.strip().rsplit(".", 1)[-1].strip()
+                if not tbl:
+                    continue
+                promoted_len = len(name) + 1 + len(tbl) + 9
+                if promoted_len > 32:
+                    add(
+                        "error",
+                        where,
+                        f"Generation 2 promoted table '{name}_{tbl}_<8HEX>' would be "
+                        f"{promoted_len} chars (> 32 SAS limit), causing ERROR: Invalid "
+                        "data set name in %afi_caf_postprocess.",
+                        rule="gen2_table_name_too_long",
+                        table=tbl,
+                        promoted_length=promoted_len,
+                    )
         if code:
             comment_spans = [(m.start(), m.end()) for m in _BLOCK_COMMENT_RE.finditer(code)]
             if comment_spans:

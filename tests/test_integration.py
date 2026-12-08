@@ -2651,6 +2651,7 @@ TOOL_COVERAGE = {
     "create_folder_tool": "test_iot_workflow",
     "create_project_tool": "test_iot_workflow",
     "add_folder_member_tool": "test_iot_workflow",
+    "move_folder_member_tool": "test_iot_workflow",
     "remove_folder_member_tool": "test_iot_workflow",
     "delete_folder_tool": "test_iot_workflow",
     "delete_project_tool": "test_iot_workflow",
@@ -2907,6 +2908,27 @@ async def test_iot_workflow(integration_mcp_server):
     respx.post(f"{viya_url}/folders/folders/f1/members").mock(
         return_value=Response(201, json={"id": "mem_new", "uri": "/iotAnalysis/projects/p1"})
     )
+    respx.get(f"{viya_url}/folders/folders/f1/members/mem_new").mock(
+        return_value=Response(
+            200,
+            headers={"ETag": '"etag-mem"'},
+            json={
+                "id": "mem_new",
+                "uri": "/iotAnalysis/projects/p1",
+                "parentFolderUri": "/folders/folders/f1",
+            },
+        )
+    )
+    respx.put(f"{viya_url}/folders/folders/f1/members/mem_new").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "mem_new",
+                "uri": "/iotAnalysis/projects/p1",
+                "parentFolderUri": "/folders/folders/f2",
+            },
+        )
+    )
     respx.delete(f"{viya_url}/folders/folders/f1/members/mem_new").mock(
         return_value=Response(204)
     )
@@ -3001,6 +3023,10 @@ async def test_iot_workflow(integration_mcp_server):
                 "add_folder_member_tool",
                 {"folder_id": "f1", "member_uri": "/iotAnalysis/projects/p1",
                  "name": "P1", "member_type": "reference", "content_type": "project"}
+            )
+            await client.call_tool(
+                "move_folder_member_tool",
+                {"src_folder_id": "f1", "member_id": "mem_new", "target_folder_id": "f2"}
             )
             await client.call_tool(
                 "remove_folder_member_tool", {"folder_id": "f1", "member_id": "mem_new"}

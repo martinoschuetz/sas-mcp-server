@@ -133,6 +133,14 @@ _TWO_SECTION_XML = (
     "</SASReport>"
 )
 
+_THREE_SECTION_XML = (
+    '<SASReport xmlns="http://www.sas.com/sasreportmodel/bird-4.53.0">'
+    '<View><Section name="vi1" label="Fleet Overview"/>'
+    '<Section name="vi2" label="Sensor Diagnostics"/>'
+    '<Section name="vi3" label="Episode Matrix"/></View>'
+    "</SASReport>"
+)
+
 
 def _tool_result(call) -> dict[str, Any]:
     return call.data if call.data is not None else json.loads(call.content[0].text)
@@ -154,6 +162,7 @@ def test_scan_svg_for_errors_detects_all_patterns_and_ignores_clean_svg():
 async def test_verify_report_rendering_helper_polls_and_scans_sections(monkeypatch):
     monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
     polls: dict[str, int] = {}
+    post_bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
@@ -161,28 +170,39 @@ async def test_verify_report_rendering_helper_polls_and_scans_sections(monkeypat
             return httpx.Response(200, text=_TWO_SECTION_XML)
         if method == "POST" and path == "/reportImages/jobs":
             body = json.loads(request.content.decode("utf-8"))
-            idx = body["sectionIndex"]
-            job_id = f"job-{idx}"
+            post_bodies.append(body)
+            assert body["selectionType"] == "perSection"
+            assert body["layoutType"] == "entireSection"
+            assert "sectionIndex" not in body
+            job_id = f"job-{len(post_bodies)}"
             polls[job_id] = 0
             return httpx.Response(201, json={"id": job_id, "state": "running"})
         if method == "GET" and path.startswith("/reportImages/jobs/") and path.endswith("/state"):
             job_id = path.split("/")[3]
             polls[job_id] += 1
             return httpx.Response(200, text="running" if polls[job_id] == 1 else "completed")
-        if method == "GET" and path in {"/reportImages/jobs/job-0", "/reportImages/jobs/job-1"}:
+        if method == "GET" and path.startswith("/reportImages/jobs/job-"):
             job_id = path.rsplit("/", 1)[-1]
             return httpx.Response(
                 200,
-                json={"id": job_id, "state": "completed", "links": [{"rel": "image", "href": f"/images/{job_id}"}]},
+                json={
+                    "id": job_id,
+                    "state": "completed",
+                    "images": [
+                        {"sectionIndex": 0, "links": [{"rel": "image", "href": "/images/sec-0"}]},
+                        {"sectionIndex": 1, "links": [{"rel": "image", "href": "/images/sec-1"}]},
+                    ],
+                },
             )
-        if method == "GET" and path == "/images/job-0":
+        if method == "GET" and path == "/images/sec-0":
             return httpx.Response(200, text="<svg><text>Healthy Overview</text></svg>")
-        if method == "GET" and path == "/images/job-1":
+        if method == "GET" and path == "/images/sec-1":
             return httpx.Response(200, text="<svg><text>Cannot display the visual.</text></svg>")
         return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA) as client:
         res_all = await verify_report_rendering_helper("rep-1", client, sections="all", poll_interval_s=0)
+        assert len(post_bodies) == 1
         assert res_all["status"] == "fail"
         assert res_all["total_sections"] == 2
         assert res_all["failed_sections"] == [1]
@@ -192,8 +212,157 @@ async def test_verify_report_rendering_helper_polls_and_scans_sections(monkeypat
         assert "cannot display" in res_all["sections"][1]["error_hits"]
 
         res_first_only = await verify_report_rendering_helper("rep-1", client, sections=[0], poll_interval_s=0)
+        assert len(post_bodies) == 2
         assert res_first_only["status"] == "pass"
         assert res_first_only["failed_sections"] == []
+
+
+@pytest.mark.asyncio
+async def test_verify_report_rendering_helper_catches_section_2_error_and_maps_section_index(monkeypatch):
+    """Single perSection POST scans each section's own SVG independently (out-of-order and positional)."""
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
+    post_count = 0
+    images_mode = "out_of_order"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal post_count
+        path, method = request.url.path, request.method
+        if method == "GET" and path == "/reports/reports/rep-3/content":
+            return httpx.Response(200, text=_THREE_SECTION_XML)
+        if method == "POST" and path == "/reportImages/jobs":
+            post_count += 1
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["selectionType"] == "perSection"
+            assert "sectionIndex" not in body
+            if images_mode == "out_of_order":
+                # Deliberately return sections out of order with explicit sectionIndex
+                images = [
+                    {"sectionIndex": 2, "links": [{"rel": "image", "href": "/images/s2"}]},
+                    {"sectionIndex": 0, "links": [{"rel": "image", "href": "/images/s0"}]},
+                    {"sectionIndex": 1, "links": [{"rel": "image", "href": "/images/s1"}]},
+                ]
+            else:
+                # Missing sectionIndex falls back to list position (0, 1, 2)
+                images = [
+                    {"links": [{"rel": "image", "href": "/images/s0"}]},
+                    {"links": [{"rel": "image", "href": "/images/s1"}]},
+                    {"links": [{"rel": "image", "href": "/images/s2"}]},
+                ]
+            return httpx.Response(201, json={"id": f"job-{post_count}", "state": "completed", "images": images})
+        if method == "GET" and path == "/images/s0":
+            return httpx.Response(200, text="<svg><text>Section 0 Clean</text></svg>")
+        if method == "GET" and path == "/images/s1":
+            return httpx.Response(200, text="<svg><text>Section 1 Clean</text></svg>")
+        if method == "GET" and path == "/images/s2":
+            return httpx.Response(
+                200,
+                text="<svg><text>Insufficient information to fulfill the request.</text></svg>",
+            )
+        return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA) as client:
+        # 1. Explicit out-of-order sectionIndex: Section 0 & 1 clean, Section 2 fails
+        res = await verify_report_rendering_helper("rep-3", client, sections="all", poll_interval_s=0)
+        assert post_count == 1
+        assert res["status"] == "fail"
+        assert res["total_sections"] == 3
+        assert res["failed_sections"] == [2]
+        assert res["sections"][0]["error_hits"] == []
+        assert res["sections"][1]["error_hits"] == []
+        assert "insufficient information" in res["sections"][2]["error_hits"]
+
+        # 2. Positional fallback when sectionIndex is omitted
+        images_mode = "positional"
+        res_pos = await verify_report_rendering_helper("rep-3", client, sections="all", poll_interval_s=0)
+        assert post_count == 2
+        assert res_pos["status"] == "fail"
+        assert res_pos["failed_sections"] == [2]
+        assert res_pos["sections"][0]["error_hits"] == []
+        assert res_pos["sections"][1]["error_hits"] == []
+        assert "insufficient information" in res_pos["sections"][2]["error_hits"]
+
+        # 3. Subset sections=[0] passes even when Section 2 has an error
+        res_sub = await verify_report_rendering_helper("rep-3", client, sections=[0], poll_interval_s=0)
+        assert post_count == 3
+        assert res_sub["status"] == "pass"
+        assert res_sub["failed_sections"] == []
+        assert len(res_sub["sections"]) == 1
+        assert res_sub["sections"][0]["index"] == 0
+        assert res_sub["sections"][0]["error_hits"] == []
+
+
+@pytest.mark.asyncio
+async def test_verify_report_rendering_helper_fetches_detail_when_post_returns_pending_image_stubs(monkeypatch):
+    """Cold Viya jobs return pending images[] stubs without links on POST; detail GET must still run."""
+    monkeypatch.setattr(report_export_helpers, "VIYA_ENDPOINT", _TEST_VIYA)
+    detail_gets: list[str] = []
+    job_mode = "fail_sec2"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        if method == "GET" and path == "/reports/reports/rep-cold/content":
+            return httpx.Response(200, text=_THREE_SECTION_XML)
+        if method == "POST" and path == "/reportImages/jobs":
+            job_id = "cold-1" if job_mode == "fail_sec2" else "cold-2"
+            return httpx.Response(
+                201,
+                json={
+                    "id": job_id,
+                    "state": "running",
+                    "images": [
+                        {"sectionIndex": 0, "state": "pending"},
+                        {"sectionIndex": 1, "state": "pending"},
+                        {"sectionIndex": 2, "state": "pending"},
+                    ],
+                },
+            )
+        if method == "GET" and path in {"/reportImages/jobs/cold-1/state", "/reportImages/jobs/cold-2/state"}:
+            return httpx.Response(200, text="completed")
+        if method == "GET" and path in {"/reportImages/jobs/cold-1", "/reportImages/jobs/cold-2"}:
+            detail_gets.append(path)
+            sec2_href = "/images/cold-s2-err" if path.endswith("cold-1") else "/images/cold-s2-ok"
+            return httpx.Response(
+                200,
+                json={
+                    "id": path.rsplit("/", 1)[-1],
+                    "state": "completed",
+                    "images": [
+                        {"sectionIndex": 0, "links": [{"rel": "image", "href": "/images/cold-s0"}]},
+                        {"sectionIndex": 1, "links": [{"rel": "image", "href": "/images/cold-s1"}]},
+                        {"sectionIndex": 2, "links": [{"rel": "image", "href": sec2_href}]},
+                    ],
+                },
+            )
+        if method == "GET" and path == "/images/cold-s0":
+            return httpx.Response(200, text="<svg><text>Section 0 Clean</text></svg>")
+        if method == "GET" and path == "/images/cold-s1":
+            return httpx.Response(200, text="<svg><text>Section 1 Clean</text></svg>")
+        if method == "GET" and path == "/images/cold-s2-err":
+            return httpx.Response(
+                200,
+                text="<svg><text>Insufficient information to fulfill the request.</text></svg>",
+            )
+        if method == "GET" and path == "/images/cold-s2-ok":
+            return httpx.Response(200, text="<svg><text>Section 2 Clean</text></svg>")
+        return httpx.Response(404, json={"message": f"unrouted {method} {path}"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_TEST_VIYA) as client:
+        res_fail = await verify_report_rendering_helper("rep-cold", client, sections="all", poll_interval_s=0)
+        assert detail_gets == ["/reportImages/jobs/cold-1"]
+        assert res_fail["status"] == "fail"
+        assert res_fail["total_sections"] == 3
+        assert res_fail["failed_sections"] == [2]
+        assert res_fail["sections"][0]["error_hits"] == []
+        assert res_fail["sections"][1]["error_hits"] == []
+        assert "insufficient information" in res_fail["sections"][2]["error_hits"]
+
+        job_mode = "clean_all"
+        res_pass = await verify_report_rendering_helper("rep-cold", client, sections="all", poll_interval_s=0)
+        assert detail_gets == ["/reportImages/jobs/cold-1", "/reportImages/jobs/cold-2"]
+        assert res_pass["status"] == "pass"
+        assert res_pass["total_sections"] == 3
+        assert res_pass["failed_sections"] == []
+        assert all(sec["error_hits"] == [] and sec["svg_bytes"] > 0 for sec in res_pass["sections"])
 
 
 @pytest.mark.asyncio

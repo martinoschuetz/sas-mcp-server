@@ -97,3 +97,73 @@ Live testing on `45,779` 5-minute intervals (`640k–778k` transposed sensor/SHA
   1. Static gate: `validate_analysis_type_spec` (enforces `va_template_unsafe_entity` and `va_template_simulated_parse`) + `python build_package.py --check` (verifies both `input.xml` and every `*_vaoutput.template` inside `<FOLDER>.zip`).
   2. Live XML & CAS check: `inspect_iot_step_output(analysis_id, step_id, check_cas_schema=True)`.
   3. All-section visual check: `verify_iot_step_rendering(analysis_id, step_id)` (renders every `<Section>` via `/reportImages/jobs`, scans SVGs for VA error banners, and deletes the temporary report). See `sas-va` (`references/bird_xml_hardening.md`) for full BIRD XML hardening details.
+
+---
+
+## 6. Rule 16 — Mandatory Object Enlarge / Reduce (`⤢` / `⤡`) Controls (`[VERIFIED]`)
+
+Every primary visual object (`<Graph>` or `<Table>`) in every CAF step's `*_vaoutput.template` **must** expose the standard CAF / SAS Visual Analytics **Enlarge / Reduce (Maximize / Restore, `⤢` / `⤡`)** icon in its upper-right corner so users can inspect any chart or KPI table full-screen and restore it back inside AIoT.
+
+Reports created via `create_report` + `templatize_va_report` omit this chrome by default (empty `<Stylesheet><![CDATA[]]></Stylesheet>`, hardcoded `theme="light2025"`, missing `loadedFromXML`, `isAutoLabel=true`, `<Title>` without `auto="false"`, and `<Header location="top">`). Always apply all 6 required BIRD XML elements:
+
+```xml
+<!-- 1. Dedicated header bar + clean human-readable label on every primary Graph / Table -->
+<Graph graphType="timeSeries" supplementalVisuals="ve46" resultDefinitions="dd44"
+       name="ve41" data="dd42" label="Raw vs Moving Average and EWMA"
+       selectionDisabled="true" applyDynamicBrushes="yes">
+  <EditorProperties>
+    <Property key="isAutoLabel">false</Property>
+    ...
+  </EditorProperties>
+  <Title auto="false"><P><Span>Raw vs Moving Average and EWMA</Span></P></Title>
+  ...
+</Graph>
+
+<!-- 2. Plain <Header> (no location="top") and child-matched <Weights> across mt5/mt4/mt3 -->
+<View>
+  <Header>...</Header>
+  <Section name="vi33" label="Data Smoothing">
+    <Body>
+      <MediaContainer target="mt2">
+        <ResponsiveLayout orientation="vertical" overflow="fit">
+          <Weights mediaTarget="mt5" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+          <Weights mediaTarget="mt4" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+          <Weights mediaTarget="mt3" unit="percent"><Weight value="58%"/><Weight value="42%"/></Weights>
+        </ResponsiveLayout>
+        ...
+      </MediaContainer>
+    </Body>
+  </Section>
+</View>
+
+<!-- 3. Active AIoT theme + 7px ReportElementContainer card chrome for EVERY primary visual -->
+<MediaSchemes>
+  <MediaScheme name="ms1">
+    <BaseStylesheetResource theme="{{.REPORT_THEME}}"/>
+    <Stylesheet><![CDATA[
+#ve41 .ReportElementContainer {
+  padding: 7px;
+}
+#ve51 .ReportElementContainer {
+  padding: 7px;
+}
+#ve60 .ReportElementContainer {
+  padding: 7px;
+}
+]]></Stylesheet>
+  </MediaScheme>
+</MediaSchemes>
+
+<!-- 4. Enable full embedded VA object chrome & toolbar -->
+<Properties>
+  <Property key="displayDataSource">ds17</Property>
+  <Property key="loadedFromXML">true</Property>
+</Properties>
+```
+
+**Checklist Verification Before Packaging (`build_package.py` & `validate_analysis_type_spec`):**
+- `validate_analysis_type_spec` enforces Rule 16 via `va_enlarge_controls_missing`, cross-datasource mappings via `va_cross_ds_mapping_missing`, and `<Table>` filter target columns via `va_table_filter_col_missing`.
+- Every primary `<Graph>` and `<Table>` `veXX` (excluding supplemental tables and `<VisualContainer>` wrappers) has a `#veXX .ReportElementContainer { padding: 7px; }` entry in `<Stylesheet>`.
+- Every primary visual has `<Property key="isAutoLabel">false</Property>`, clean `label="..."`, and `<Title auto="false"><P><Span>...</Span></P></Title>`.
+- `<BaseStylesheetResource theme="{{.REPORT_THEME}}"/>` and `<Property key="loadedFromXML">true</Property>` are both present.
+- `<Header>` has no `location="top"` attribute, and every `<ResponsiveLayout>` `<Weights>` list matches the exact child count (`mt3`, `mt4`, `mt5`).
