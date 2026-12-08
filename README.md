@@ -68,6 +68,8 @@ Edit `.env` and set
 VIYA_ENDPOINT=https://your-viya-server.com
 ```
 
+To choose the other settings interactively, open the **configuration builder**: online at [sassoftware.github.io/sas-mcp-server](https://sassoftware.github.io/sas-mcp-server/), as [`examples/config-builder.html`](examples/config-builder.html) in a browser from your clone, or at `<server>/mcp/config` on a running HTTP server. It covers every setting the server reads, starts a shared server from safe values, warns about risky combinations, and writes a `.env`, Helm values or an MCP client entry for you to copy. Everything happens in the page: nothing you type is sent anywhere or stored.
+
 2. Start the MCP server (see [Choosing a deployment mode](#choosing-a-deployment-mode) below):
 
 **Option A: HTTP mode** (pre-run the server, connect from MCP client)
@@ -145,6 +147,7 @@ If your compute deployment does not expose `/compute/contexts` and only supports
 - **Need secure, interactive auth?** Use **HTTP** — no stored passwords, each user authenticates via browser.
 - **Deploying for a team or on a server?** Use **Docker** — portable, no Python dependency on the host, easy to integrate with orchestrators.
 - **Running it for a whole organisation?** Use **Kubernetes** — sample manifests and a Helm chart are in [deploy/](/deploy/README.md), including the routing the OAuth flow needs for either **Contour** (the chart's default, and the only one that can mount the server under a path prefix on an existing hostname) or **ingress-nginx**.
+- **Your organisation runs Posit Connect?** Deploy it there as MCP content with `deploy/posit-connect/deploy.sh`. Connect handles sign-in and access control, and a Connect OAuth integration for SAS Logon gives each user's tool calls their own Viya identity. See [deploy/POSIT-CONNECT.md](deploy/POSIT-CONNECT.md).
 - **Using Gemini CLI?** Use **stdio** — Gemini CLI does not support HTTP mode or browser-based OAuth. See [Gemini CLI configuration](examples/configuration.md#gemini-cli).
 - **Integrating with Microsoft 365 Copilot?** Use **Kubernetes** (or any remote HTTPS deployment) — Copilot declarative agents only reach remotely hosted MCP servers. A ready-to-sideload agent package and walkthrough are in [examples/m365-copilot/](examples/m365-copilot/README.md).
 - **Adding it to a Microsoft Copilot Studio agent?** Same remote HTTPS deployment, plus `MCP_TOOL_RENAME=catalog_=infocat_` — Copilot Studio's agent runtime fails on tool names that start with `catalog_`. The steps are in [examples/copilot-studio/](examples/copilot-studio/README.md).
@@ -182,7 +185,7 @@ MCP_TIERS=0-3 uv run app
 
 ### Read-only mode
 
-Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 118 of the 256 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
+Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 123 of the 265 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
 
 This is a filter over the tiers, not a tier of its own — the read/write split cuts across every tier (Tier 3 has both `get_report` and `delete_report`). The two settings compose:
 
@@ -769,7 +772,7 @@ tsv, and `file_path`/`data_format` coverage needs no extra deps. Generating a
 `sas7bdat`/`sashdat` fixture requires SAS itself, so those two formats are covered by
 unit-level payload tests only, not live.
 
-Every one of the 140 upstream tools (tiers 0–11) and 9 prompt templates has an integration test, and so do 65 of the fork's 116 tools; the other 51 (in the IoT & FQA and Custom Analysis Framework tiers) are not yet in the coverage map, so a live integration run currently fails the first of these guards. Coverage is enforced by the
+Every one of the 140 upstream tools (tiers 0–11) and 9 prompt templates has an integration test, and so do 65 of the fork's 125 extension tools (3 in tier 3 + 122 in tiers 12–16); the other 60 (in the VA QA, IoT & FQA, and Custom Analysis Framework tiers) are not yet in the coverage map, so a live integration run currently fails the first of these guards. Coverage is enforced by the
 `test_every_tool_has_integration_coverage` / `test_every_prompt_has_integration_coverage`
 guards — adding a new tool or prompt without integration coverage fails the suite. The
 resource-dependent tests discover real targets on the instance: `score_data` scores the most

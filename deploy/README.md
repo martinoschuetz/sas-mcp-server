@@ -8,6 +8,7 @@ configuring Viya auth and connecting MCP clients, see
 |---|---|
 | **Container** (Docker / Podman) | [`docker.md`](docker.md) — build or pull the image, run it |
 | **Kubernetes** | this file, plus the artifacts below |
+| **Posit Connect** | [`POSIT-CONNECT.md`](POSIT-CONNECT.md): Connect signs users in, and a SAS Logon OAuth integration supplies each user's Viya token |
 
 ### Kubernetes artifacts
 
@@ -133,14 +134,14 @@ https://your-viya-server.com/auth/callback
 Without it the browser sign-in dead-ends after the Viya login page. This is a
 Viya-side change; the deployment cannot do it for you.
 
-**3. Image pull.** The manifests use `ghcr.io/sassoftware/sas-mcp-server:1.23.0`.
+**3. Image pull.** The manifests use `ghcr.io/sassoftware/sas-mcp-server:1.25.0`.
 If the cluster cannot pull from ghcr.io, mirror it first:
 
 ```sh
-podman pull ghcr.io/sassoftware/sas-mcp-server:1.23.0
-podman tag ghcr.io/sassoftware/sas-mcp-server:1.23.0 \
-  registry.example.com/library/sas-mcp-server:1.23.0
-podman push registry.example.com/library/sas-mcp-server:1.23.0
+podman pull ghcr.io/sassoftware/sas-mcp-server:1.25.0
+podman tag ghcr.io/sassoftware/sas-mcp-server:1.25.0 \
+  registry.example.com/library/sas-mcp-server:1.25.0
+podman push registry.example.com/library/sas-mcp-server:1.25.0
 ```
 
 then set `image.repository` accordingly.

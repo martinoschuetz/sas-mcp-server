@@ -38,6 +38,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.responses import HTMLResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -142,6 +143,8 @@ class ServerFacts:
     read_only: bool
     tiers: tuple[TierGroup, ...]
     prompts: tuple[PromptEntry, ...]
+    # Hosted on Posit Connect (POSIT_CONNECT_OAUTH): Connect signs users in.
+    posit_connect: bool = False
 
     @property
     def tool_count(self) -> int:
@@ -221,6 +224,7 @@ async def collect_facts(
     auth_enabled: bool,
     allow_raw_bearer: bool,
     read_only: bool,
+    posit_connect: bool = False,
     enabled_tiers: Iterable[int] | None = None,
     public_name: Callable[[str], str] | None = None,
     version: str | None = None,
@@ -276,6 +280,7 @@ async def collect_facts(
         enabled_tiers=enabled,
         read_only=read_only,
         tiers=tuple(groups),
+        posit_connect=posit_connect,
         prompts=tuple(
             PromptEntry(name=p.name, summary=summarize(p.description)) for p in sorted(prompts, key=lambda p: p.name)
         ),
@@ -526,10 +531,12 @@ def _render_tier(g: TierGroup, *, open_: bool) -> str:
     )
 
 
-def render_page(facts: ServerFacts, *, nonce: str) -> str:
+def render_page(facts: ServerFacts, *, nonce: str, request_path: str = "") -> str:
     """Render the full HTML document. *nonce* ties the inline style/script to
-    the response's Content-Security-Policy."""
+    the response's Content-Security-Policy. *request_path* is the path this page
+    was requested at, which the link to the configuration builder is relative to."""
     name = _e(PAGE_TITLE)
+    config_href = _config_href(request_path or urlsplit(facts.mcp_url).path)
     custom_name = facts.server_name if facts.server_name != DEFAULT_SERVER_NAME else ""
     deployment = f'<p class="deployment">Deployment: <strong>{_e(custom_name)}</strong></p>' if custom_name else ""
     title = f"{PAGE_TITLE} · {custom_name}" if custom_name else PAGE_TITLE
@@ -547,14 +554,22 @@ def render_page(facts: ServerFacts, *, nonce: str) -> str:
         if facts.read_only
         else '<span class="badge ok">Read &amp; write tools</span>'
     )
-    auth_badge = (
-        '<span class="badge">Sign-in: SAS Viya (OAuth 2.0 + PKCE)</span>'
-        if facts.auth_enabled
-        else '<span class="badge warn">Authentication disabled</span>'
-    )
+    if facts.posit_connect:
+        auth_badge = '<span class="badge">Sign-in: Posit Connect + SAS Viya</span>'
+    elif facts.auth_enabled:
+        auth_badge = '<span class="badge">Sign-in: SAS Viya (OAuth 2.0 + PKCE)</span>'
+    else:
+        auth_badge = '<span class="badge warn">Authentication disabled</span>'
     tools_badge = f'<span class="badge">{facts.tool_count} tools · {len(facts.prompts)} prompts</span>'
 
-    if facts.auth_enabled:
+    if facts.posit_connect:
+        auth_para = (
+            "<p>This server is hosted on Posit Connect. Your MCP client signs in to Connect "
+            "(or sends a Connect API key), and Connect asks you once to authorize SAS Viya "
+            "through SAS Logon. Every action then runs under <em>your</em> Viya identity and "
+            "permissions; this server never sees your password.</p>"
+        )
+    elif facts.auth_enabled:
         auth_para = (
             "<p>Your MCP client will open a browser window and ask you to sign in to SAS Viya "
             "the first time it connects. The sign-in happens on SAS Logon, not here — this "
@@ -672,6 +687,8 @@ def render_page(facts: ServerFacts, *, nonce: str) -> str:
   <a href="{REPO_URL}" rel="noopener">sassoftware/sas-mcp-server</a> on GitHub.</p>
   <p>Administrators: this page shows only the deployment's configuration and tool catalogue, never user data.
   Set <code>MCP_LANDING_PAGE=false</code> to switch it off and return the plain 401 to browsers.</p>
+  <p>Setting up another deployment? The <a href="{_e(config_href)}">configuration builder</a>
+  writes its <code>.env</code>, Helm values or client entry.</p>
 </footer>
 </main>
 <script nonce="{nonce}">{_JS}</script>
@@ -681,6 +698,21 @@ def render_page(facts: ServerFacts, *, nonce: str) -> str:
 
 
 # --- middleware --------------------------------------------------------------
+
+
+def _config_href(request_path: str) -> str:
+    """The configuration builder's address, next to the MCP endpoint, relative to
+    the page's own address.
+
+    Relative, because the path the server sees is not always the one the
+    browser shows: a proxy can strip a prefix (Contour's ``pathPrefix``) and
+    Posit Connect mounts the app under a ``root_path``. Only the last segment
+    survives both, so ``…/mcp`` links ``mcp/config`` and ``…/mcp/`` links
+    ``config``."""
+    if request_path.endswith("/"):
+        return "config"
+    last = request_path.rsplit("/", 1)[-1]
+    return f"{last}/config" if last else "config"
 
 
 def _route_path(scope: Scope) -> str:
@@ -762,7 +794,7 @@ class LandingPageMiddleware:
             return
         facts = await self._facts_cached()
         nonce = secrets.token_urlsafe(16)
-        body = render_page(facts, nonce=nonce)
+        body = render_page(facts, nonce=nonce, request_path=scope.get("path", ""))
         response = HTMLResponse(
             body,
             headers={
