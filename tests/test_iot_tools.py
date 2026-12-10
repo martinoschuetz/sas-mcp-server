@@ -67,6 +67,23 @@ async def test_launch_data_selection_sends_launch_payload(mock_env_vars):
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_launch_data_selection_sends_columns(mock_env_vars):
+    """Viya rejects a launch without columns (errorCode 76010); the tables default to the columns' tables."""
+    route = respx.post(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/1/launches").mock(
+        return_value=Response(201, json={"id": "launch_1", "jobId": "job_1"})
+    )
+    cols = [{"columnName": "MODEL_CD", "columnTableName": "PRODUCT"},
+            {"columnName": "PRIM_LABOR_CD", "columnTableName": "CLAIM"}]
+    await launch_data_selection("1", "fake_token", launch_key_dim="PRODUCT", transpose_flag=False, launch_columns=cols)
+    body = json.loads(route.calls.last.request.content)
+    assert body["launchColumns"] == cols
+    assert body["launchColumnTables"] == ["CLAIM", "PRODUCT"]
+    assert body["transposeFlag"] == 0
+    await launch_data_selection("1", "fake_token", launch_columns=cols, launch_column_tables=["PRODUCT", "CLAIM", "PART"])
+    assert json.loads(route.calls.last.request.content)["launchColumnTables"] == ["PRODUCT", "CLAIM", "PART"]
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_launch_data_selection_defaults_key_dim(mock_env_vars):
     """A caller that names no key dimension still sends one -- omitting it 400s."""
     route = respx.post(f"{VIYA_ENDPOINT}/dataSelection/dataSelections/1/launches").mock(
