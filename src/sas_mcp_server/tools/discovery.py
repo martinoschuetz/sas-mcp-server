@@ -21,6 +21,7 @@ from ..viya_client import (
     post_json,
     raise_for_viya_status,
     return_items,
+    url_path_segment,
 )
 from ..viya_utils import get_session_job_lock, submit_job, wait_job
 from ._common import make_session_helpers
@@ -695,10 +696,12 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             caslib_name: Name of the caslib.
             limit: Maximum number of tables to return (default 50).
         """
+        safe_server = url_path_segment(server_id, "server_id")
+        safe_caslib = url_path_segment(caslib_name, "caslib_name")
         async with viya_session("list_castables", ctx) as client:
             with _caslib_read_errors(caslib_name):
                 items, _ = await get_paged_items(
-                    f"/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables",
+                    f"/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables",
                     client,
                     limit=limit,
                 )
@@ -718,10 +721,12 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             caslib_name: Name of the caslib.
             limit: Maximum number of tables to return (default 50).
         """
+        safe_server = url_path_segment(server_id, "server_id")
+        safe_caslib = url_path_segment(caslib_name, "caslib_name")
         async with viya_session("list_source_tables", ctx) as client:
             with _caslib_read_errors(caslib_name):
                 items, _ = await get_paged_items(
-                    f"/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables",
+                    f"/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables",
                     client,
                     limit=limit,
                     extra_params={"state": "unloaded"},
@@ -737,10 +742,13 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             caslib_name: Name of the caslib.
             table_name: Name of the table.
         """
+        safe_server = url_path_segment(server_id, "server_id")
+        safe_caslib = url_path_segment(caslib_name, "caslib_name")
+        safe_table = url_path_segment(table_name, "table_name")
         async with viya_session("get_castable_info", ctx) as client:
             with _caslib_read_errors(caslib_name):
                 return await get_json(
-                    f"/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables/{table_name}",
+                    f"/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables/{safe_table}",
                     client,
                 )
 
@@ -764,11 +772,14 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             table_name: Name of the table.
             limit: Maximum columns to return (default 200).
         """
+        safe_server = url_path_segment(server_id, "server_id")
+        safe_caslib = url_path_segment(caslib_name, "caslib_name")
+        safe_table = url_path_segment(table_name, "table_name")
         async with viya_session("get_castable_columns", ctx) as client:
             try:
                 with _caslib_read_errors(caslib_name):
                     items, _ = await get_paged_items(
-                        f"/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables/{table_name}/columns",
+                        f"/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables/{safe_table}/columns",
                         client,
                         limit=limit,
                     )
@@ -810,15 +821,18 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             limit: Maximum rows to return (default 100).
             start: Row offset (default 0).
         """
-        data_source_id = f"cas~fs~{server_id}~fs~{caslib_name}"
-        table_id = f"cas~fs~{server_id}~fs~{caslib_name}~fs~{table_name}"
+        safe_server = url_path_segment(server_id, "server_id")
+        safe_caslib = url_path_segment(caslib_name, "caslib_name")
+        safe_table = url_path_segment(table_name, "table_name")
+        data_source_id = f"cas~fs~{safe_server}~fs~{safe_caslib}"
+        table_id = f"cas~fs~{safe_server}~fs~{safe_caslib}~fs~{safe_table}"
         async with viya_session("get_castable_data", ctx) as client:
             columns: list[dict[str, Any]] = []
             col_start = 0
             col_limit = 100
             while True:
                 col_resp = await client.get(
-                    f"{VIYA_ENDPOINT}/dataTables/dataSources/{data_source_id}/tables/{table_name}/columns",
+                    f"{VIYA_ENDPOINT}/dataTables/dataSources/{data_source_id}/tables/{safe_table}/columns",
                     params={"start": col_start, "limit": col_limit},
                     follow_redirects=True,
                 )
@@ -894,7 +908,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             total row count as the service reports it, and ``truncated`` is
             true when rows exist beyond this page.
         """
-        base = f"/compute/sessions/{{sid}}/data/{library_name}/{table_name}"
+        safe_lib = url_path_segment(library_name, "library_name")
+        safe_table = url_path_segment(table_name, "table_name")
+        base = f"/compute/sessions/{{sid}}/data/{safe_lib}/{safe_table}"
         async with compute_tool_session("get_compute_table_data", ctx, compute_context_name) as (
             client,
             session_id,

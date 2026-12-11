@@ -23,11 +23,10 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context, FastMCP
 from pydantic import BeforeValidator
 
-from ..env import env_bool
 from ..helpers import decisioning_assets as assets
 from ..helpers import segmentation_tree_helpers as trees
 from ..helpers.folder_helpers import keep_in_folder, resolve_target_folder
-from ._common import coerce_json_dict, coerce_json_list, make_session_helpers
+from ._common import check_local_file_access, coerce_json_dict, coerce_json_list, make_session_helpers
 
 DictListParam = Annotated[list[dict[str, Any]], BeforeValidator(coerce_json_list)]
 AnyListParam = Annotated[list[Any], BeforeValidator(coerce_json_list)]
@@ -231,8 +230,14 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                    if given]
         if len(sources) != 1:
             raise trees.TreeError("Give the table as exactly one of rows, file_path, or caslib_name + table_name.")
-        if file_path and not env_bool("ALLOW_LOCAL_FILE_UPLOAD", True):
-            raise trees.TreeError("Reading files from the server's disk is disabled (ALLOW_LOCAL_FILE_UPLOAD=false).")
+        if file_path:
+            resolved_csv, path_err = check_local_file_access(file_path)
+            if path_err is not None or resolved_csv is None:
+                raise trees.TreeError(
+                    (path_err or {}).get("message")
+                    or "Reading files from the server's disk is disabled (ALLOW_LOCAL_FILE_UPLOAD=false)."
+                )
+            file_path = str(resolved_csv)
         if (caslib_name is None) != (table_name is None):
             raise trees.TreeError("A CAS table needs both caslib_name and table_name.")
         async with viya_session("create_segmentation_tree_from_table", ctx) as client:

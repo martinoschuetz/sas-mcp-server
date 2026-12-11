@@ -149,6 +149,14 @@ SETTINGS: tuple[Setting, ...] = (
             "Let upload_data and upload_file read a file from the server's own disk. "
             "On a shared server, that disk is the server's, not the user's.",
             helm="server.allowLocalFileUpload", advanced=True, http_default="false"),
+    Setting("LOCAL_UPLOAD_ROOT", G_TOOLS, "path", "",
+            "Optional root directory confining all server-side local file reads "
+            "when ALLOW_LOCAL_FILE_UPLOAD is enabled.",
+            advanced=True),
+    Setting("ALLOWED_UPLOAD_HOSTS", G_TOOLS, "text", "",
+            "Optional comma-separated hostnames or .domain suffixes that "
+            "upload_data/upload_file URLs may fetch from.",
+            advanced=True),
     Setting("MCP_TOOL_RENAME", G_TOOLS, "text", "",
             "Rename tools for hosts that refuse some names, as old=new prefix pairs. "
             "Copilot Studio needs catalog_=infocat_.",

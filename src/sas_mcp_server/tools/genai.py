@@ -9,7 +9,7 @@ from typing import Any
 from fastmcp import Context, FastMCP
 
 from .. import config
-from ..viya_client import logger
+from ..viya_client import logger, url_path_segment
 from ._common import make_session_helpers
 
 
@@ -33,8 +33,9 @@ def register(
     async def get_genai_agent(agent_id: str, ctx: Context) -> dict[str, Any]:
         """Get details for a specific Generative AI retrieval agent."""
         logger.info("--- TOOL USED: get_genai_agent (%s) ---", agent_id)
+        safe_agent_id = url_path_segment(agent_id, "agent_id")
         async with viya_session("get_genai_agent", ctx) as client:
-            resp = await client.get(f"{config.VIYA_ENDPOINT}/retrievalAgentManager/agents/{agent_id}")
+            resp = await client.get(f"{config.VIYA_ENDPOINT}/retrievalAgentManager/agents/{safe_agent_id}")
             resp.raise_for_status()
             return resp.json()
 

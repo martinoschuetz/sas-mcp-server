@@ -19,6 +19,7 @@ from ..viya_client import (
     make_client,
     raise_for_viya_status,
     return_items,
+    url_path_segment,
 )
 from ..viya_utils import forget_cached_session, list_compute_sessions, reset_cached_session, run_one_snippet
 from ._common import SasCode, make_session_helpers
@@ -236,9 +237,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             }
         logger.info("--- TOOL USED: delete_compute_session ---")
         token = await get_token(ctx)
+        safe_session_id = url_path_segment(session_id, "session_id")
         async with make_client(token) as client:
             if not all_users:
-                found = await client.get(f"{VIYA_ENDPOINT}/compute/sessions/{session_id}")
+                found = await client.get(f"{VIYA_ENDPOINT}/compute/sessions/{safe_session_id}")
                 if found.status_code == 404:
                     return {"status": "not_found", "session_id": session_id, "was_cached_session": False}
                 raise_for_viya_status(found)
@@ -260,7 +262,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                     }
             # Viya answers 202 while the session finishes its current work and
             # 204 once it is gone, so only 204 is reported as deleted.
-            response = await client.delete(f"{VIYA_ENDPOINT}/compute/sessions/{session_id}")
+            response = await client.delete(f"{VIYA_ENDPOINT}/compute/sessions/{safe_session_id}")
             if response.status_code == 404:
                 status = "not_found"
             else:

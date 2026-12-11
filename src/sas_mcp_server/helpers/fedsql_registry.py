@@ -44,10 +44,11 @@ LEADING_SELECT = re.compile(r"^\s*(?:select|\(\s*select)\b", re.IGNORECASE)
 COMMENTS_AND_STRINGS = re.compile(
     r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.DOTALL
 )
-# Comments and SINGLE-quoted strings only. SAS resolves macro triggers inside
-# double quotes but not single quotes, so the macro scan must still see
-# double-quoted text while ignoring 'like ''%son%''' patterns.
-COMMENTS_AND_SQ_STRINGS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
+# Block comments (/* */) and SINGLE-quoted strings only. SAS's macro processor
+# suppresses macro triggers inside /* ... */ and '...' but STILL expands % and &
+# inside double quotes AND after SQL `--` line comments (SAS does not treat `--`
+# as a comment before PROC FEDSQL runs). So `--` must NOT be masked here.
+COMMENTS_AND_SQ_STRINGS = re.compile(r"/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
 # SAS name literals ('my table'n) are not FedSQL; they parse as a string
 # followed by a stray token and produce a confusing error.
 NAME_LITERAL = re.compile(r"'(?:[^']|'')*'\s*n\b", re.IGNORECASE)

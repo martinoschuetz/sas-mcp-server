@@ -14,6 +14,7 @@ without creating an import cycle.
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 import fastmcp
 import httpx
@@ -23,6 +24,28 @@ from . import http_debug
 from .config import SSL_VERIFY, VIYA_CLIENT_TIMEOUT, VIYA_ENDPOINT
 
 logger = get_logger(__name__)
+
+
+def url_path_segment(value: str, label: str = "identifier") -> str:
+    """Validate and percent-encode a single REST URL path segment.
+
+    Prevents path traversal (``..`` / ``/`` / ``\\``) and query/fragment
+    injection (``?`` / ``#``) when interpolating caller-supplied identifiers
+    into Viya REST URLs. Preserves RFC 3986 unreserved characters and
+    parentheses (e.g. ``CASUSER(jdoe)``).
+    """
+    text = str(value).strip()
+    if (
+        not text
+        or text in (".", "..")
+        or "/" in text
+        or "\\" in text
+        or "?" in text
+        or "#" in text
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    ):
+        raise ValueError(f"Invalid URL path segment for {label}: {value!r}")
+    return quote(text, safe="()@")
 
 
 def announce_startup(transport: str, version: str | None) -> str:

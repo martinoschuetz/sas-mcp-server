@@ -23,7 +23,7 @@ from ..helpers.iot_caf_qa_helpers import (
     rerun_analyses_waves,
     simulate_step_lookups,
 )
-from ..viya_client import logger, make_client
+from ..viya_client import logger, make_client, url_path_segment
 from ..viya_utils import _token_user_key, run_one_snippet
 from ._common import make_session_helpers
 
@@ -32,6 +32,49 @@ data_selection_cache = TTLCache(maxsize=100, ttl=60)
 _SAS_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 _SAS_SUFFIX_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./:-]+$")
+_SQ_STRING_RE = re.compile(r"'(?:[^']|'')*'")
+_DISALLOWED_WHERE_KEYWORDS_RE = re.compile(
+    r"\b(select|union|insert|update|delete|create|drop|alter|truncate|merge|"
+    r"grant|revoke|execute|call|commit|rollback|replace|load|quit|run)\b",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_sql_where(clause: str, label: str) -> str:
+    """Validate a FedSQL WHERE predicate before embedding it inside SAS ``proc cas``.
+
+    Because the predicate is interpolated inside a double-quoted SAS string, SAS's
+    macro processor scans the entire literal (including single-quoted SQL values)
+    for ``%`` and ``&`` before ``proc cas`` runs. Reject macro triggers, comment
+    delimiters, statement terminators, double quotes, unbalanced quotes/parens,
+    and DDL/DML/subquery keywords.
+    """
+    cleaned = (clause or "").strip()
+    if not cleaned:
+        raise ValueError(f"Invalid or unsafe SQL {label}: {clause!r}")
+    if any(ch in cleaned for ch in (";", '"', "%", "&", "\x00")):
+        raise ValueError(f"Invalid or unsafe SQL {label}: {clause!r}")
+    if "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
+        raise ValueError(f"Invalid or unsafe SQL {label}: {clause!r}")
+
+    masked = _SQ_STRING_RE.sub(lambda m: " " * len(m.group()), cleaned)
+    if "'" in masked:
+        raise ValueError(f"Unbalanced single quote in SQL {label}: {clause!r}")
+
+    depth = 0
+    for ch in masked:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                raise ValueError(f"Unbalanced parentheses in SQL {label}: {clause!r}")
+    if depth != 0:
+        raise ValueError(f"Unbalanced parentheses in SQL {label}: {clause!r}")
+
+    if _DISALLOWED_WHERE_KEYWORDS_RE.search(masked):
+        raise ValueError(f"Disallowed SQL keyword in {label}: {clause!r}")
+    return cleaned
 
 
 def _validate_sas_identifier(
@@ -325,16 +368,18 @@ async def list_data_selections(token: str, filter_query: str = None, start: int 
 
 async def get_data_selection(selection_id: str, token: str) -> dict:
     """Retrieves detailed information for a specific SAS AIoT data selection."""
+    safe_id = url_path_segment(selection_id, "selection_id")
     async with make_client(token) as client:
-        return await _get_json(f"/dataSelection/dataSelections/{selection_id}", client,
+        return await _get_json(f"/dataSelection/dataSelections/{safe_id}", client,
                                accept="application/vnd.sas.data.selection+json")
 
 
 async def update_data_selection(selection_id: str, selection_data: dict, token: str) -> dict:
     """Updates a specific SAS AIoT data selection."""
+    safe_id = url_path_segment(selection_id, "selection_id")
     async with make_client(token) as client:
         # Fetch current state to get ETag for optimistic concurrency
-        url = f"/dataSelection/dataSelections/{selection_id}"
+        url = f"/dataSelection/dataSelections/{safe_id}"
         resp = await client.get(f"{VIYA_ENDPOINT}{url}", 
                                 headers={"Accept": "application/vnd.sas.data.selection+json"})
         resp.raise_for_status()
@@ -349,8 +394,9 @@ async def update_data_selection(selection_id: str, selection_data: dict, token: 
 
 async def delete_data_selection(selection_id: str, token: str) -> None:
     """Deletes a SAS AIoT data selection."""
+    safe_id = url_path_segment(selection_id, "selection_id")
     async with make_client(token) as client:
-        await _delete_resource(f"/dataSelection/dataSelections/{selection_id}", client)
+        await _delete_resource(f"/dataSelection/dataSelections/{safe_id}", client)
         data_selection_cache.clear()
 
 
@@ -385,8 +431,9 @@ async def launch_data_selection(selection_id: str, token: str, table_name: str |
     key_dim = launch_key_dim or AIOT_LAUNCH_KEY_DIM
     if key_dim:
         body["launchKeyDim"] = key_dim
+    safe_id = url_path_segment(selection_id, "selection_id")
     async with make_client(token) as client:
-        return await _post_json(f"/dataSelection/dataSelections/{selection_id}/launches", client,
+        return await _post_json(f"/dataSelection/dataSelections/{safe_id}/launches", client,
                                 body=body,
                                 accept="application/vnd.sas.data.selection.launch+json")
 
@@ -395,11 +442,12 @@ async def copy_data_selection(
     selection_id: str, new_name: str, token: str, new_description: str = "", creation_type: str | None = None
 ) -> dict:
     """Copies a specific SAS AIoT data selection."""
+    safe_id = url_path_segment(selection_id, "selection_id")
     async with make_client(token) as client:
         body = {"name": new_name, "description": new_description}
         if creation_type:
             body["creationType"] = creation_type
-        result = await _post_json(f"/dataSelection/dataSelections/{selection_id}/copy", client,
+        result = await _post_json(f"/dataSelection/dataSelections/{safe_id}/copy", client,
                                   body=body,
                                   accept="application/vnd.sas.data.selection+json")
         data_selection_cache.clear()
@@ -956,8 +1004,9 @@ async def list_folders_and_projects(token: str, folder_id: str = None) -> dict: 
             return roots_resp
         else:
             # Fetch folder members
+            safe_folder_id = url_path_segment(folder_id, "folder_id")
             return await _get_json(
-                f"/folders/folders/{folder_id}/members?limit=1000",
+                f"/folders/folders/{safe_folder_id}/members?limit=1000",
                 client,
                 accept="application/vnd.sas.collection+json"
             )
@@ -965,8 +1014,9 @@ async def list_folders_and_projects(token: str, folder_id: str = None) -> dict: 
 
 async def create_folder(name: str, token: str, parent_folder_id: str = "@myFolder", description: str = None) -> dict:  # pyright: ignore
     """Creates a new folder under a parent folder."""
+    safe_parent = url_path_segment(parent_folder_id, "parent_folder_id")
     async with make_client(token) as client:
-        parent_uri = f"/folders/folders/{parent_folder_id}"
+        parent_uri = f"/folders/folders/{safe_parent}"
         body = {
             "name": name,
             "description": description or ""
@@ -1015,9 +1065,10 @@ async def add_folder_member(folder_id: str, member_uri: str, token: str,
         body["name"] = name
     if content_type:
         body["contentType"] = content_type
+    safe_folder_id = url_path_segment(folder_id, "folder_id")
     async with make_client(token) as client:
         resp = await client.post(
-            f"{VIYA_ENDPOINT}/folders/folders/{folder_id}/members",
+            f"{VIYA_ENDPOINT}/folders/folders/{safe_folder_id}/members",
             json=body,
             headers={
                 "Accept": "application/vnd.sas.content.folder.member+json",
@@ -1035,8 +1086,10 @@ async def remove_folder_member(folder_id: str, member_id: str, token: str) -> No
     folders service's call: a ``reference`` member is only a link, while
     removing a ``child`` member detaches an object the folder owned.
     """
+    safe_folder_id = url_path_segment(folder_id, "folder_id")
+    safe_member_id = url_path_segment(member_id, "member_id")
     async with make_client(token) as client:
-        await _delete_resource(f"/folders/folders/{folder_id}/members/{member_id}", client)
+        await _delete_resource(f"/folders/folders/{safe_folder_id}/members/{safe_member_id}", client)
 
 
 async def move_folder_member(
@@ -1050,9 +1103,11 @@ async def move_folder_member(
     Never deletes the member or underlying object; updates ``parentFolderUri`` in place.
     """
     src_id = src_folder_id.strip().removeprefix("/folders/folders/")
+    safe_src_id = url_path_segment(src_id, "src_folder_id")
+    safe_member_id = url_path_segment(member_id, "member_id")
     raw_target = target_folder_id.strip()
     target_id_only = raw_target.removeprefix("/folders/folders/")
-    member_url = f"{VIYA_ENDPOINT}/folders/folders/{src_id}/members/{member_id}"
+    member_url = f"{VIYA_ENDPOINT}/folders/folders/{safe_src_id}/members/{safe_member_id}"
 
     async with make_client(token) as client:
         if target_id_only == "@myFolder":
@@ -1104,7 +1159,8 @@ async def delete_folder(folder_id: str, token: str, recursive: bool = False) -> 
     which is the safe default: the refusal is the signal that something is in
     there. ``recursive=True`` deletes the descendants with it.
     """
-    url = f"/folders/folders/{folder_id}"
+    safe_folder_id = url_path_segment(folder_id, "folder_id")
+    url = f"/folders/folders/{safe_folder_id}"
     if recursive:
         url += "?recursive=true"
     async with make_client(token) as client:
@@ -1113,8 +1169,9 @@ async def delete_folder(folder_id: str, token: str, recursive: bool = False) -> 
 
 async def delete_project(project_id: str, token: str) -> None:
     """Deletes an IoT project by ID."""
+    safe_project_id = url_path_segment(project_id, "project_id")
     async with make_client(token) as client:
-        await _delete_resource(f"/iotAnalysis/projects/{project_id}", client)
+        await _delete_resource(f"/iotAnalysis/projects/{safe_project_id}", client)
 
 
 
@@ -1136,9 +1193,11 @@ def register(
         logger.info("--- TOOL USED: get_iot_analysis_step_log_tool (%s, %s) ---", analysis_id, step_id)
         token = await get_token(ctx)
         
+        safe_analysis_id = url_path_segment(analysis_id, "analysis_id")
+        safe_step_id = url_path_segment(step_id, "step_id")
         async with make_client(token) as client:
             step_resp = await _get_json(
-                f"/iotAnalysis/analyses/{analysis_id}/steps/{step_id}", client, accept="application/json"
+                f"/iotAnalysis/analyses/{safe_analysis_id}/steps/{safe_step_id}", client, accept="application/json"
             )
             jobs_link = next((link for link in step_resp.get("links", []) if link["rel"] == "job"), None)
             if not jobs_link:
@@ -7227,15 +7286,9 @@ def register(
         safe_table = _validate_sas_identifier(table_name, "table_name")
         safe_unit = _validate_sas_identifier(unit_id_column, "unit_id_column")
 
-        def _sanitize_where(clause: str, label: str) -> str:
-            cleaned = (clause or "").strip()
-            if not cleaned or ";" in cleaned or '"' in cleaned:
-                raise ValueError(f"Invalid or unsafe SQL {label}: {clause!r}")
-            return cleaned
-
-        safe_alert_where = _sanitize_where(alert_where, "alert_where")
-        safe_hyp_where = _sanitize_where(hypothesis_where, "hypothesis_where")
-        safe_broad_where = _sanitize_where(broad_1d_where, "broad_1d_where") if broad_1d_where else None
+        safe_alert_where = _sanitize_sql_where(alert_where, "alert_where")
+        safe_hyp_where = _sanitize_sql_where(hypothesis_where, "hypothesis_where")
+        safe_broad_where = _sanitize_sql_where(broad_1d_where, "broad_1d_where") if broad_1d_where else None
 
         cols_to_check = candidate_columns or [
             "MODEL_CD",

@@ -13,7 +13,7 @@ from fastmcp import Context, FastMCP
 from .. import config
 from ..config import VIYA_ENDPOINT
 from ..helpers import auto_ml_helpers
-from ..viya_client import get_json, get_paged_items, post_json, raise_for_viya_status, return_items
+from ..viya_client import get_json, get_paged_items, post_json, raise_for_viya_status, return_items, url_path_segment
 from ._common import make_session_helpers
 
 
@@ -155,17 +155,18 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         Args:
             project_id: ID of the project to run.
         """
+        safe_project_id = url_path_segment(project_id, "project_id")
         mlpa_type = "application/vnd.sas.analytics.ml.pipeline.automation.project+json"
         async with viya_session("run_ml_project", ctx) as client:
             get_resp = await client.get(
-                f"{VIYA_ENDPOINT}/mlPipelineAutomation/projects/{project_id}",
+                f"{VIYA_ENDPOINT}/mlPipelineAutomation/projects/{safe_project_id}",
                 headers={"Accept": mlpa_type},
             )
             raise_for_viya_status(get_resp)
             project_body = get_resp.json()
             etag = get_resp.headers.get("etag", "")
             resp = await client.put(
-                f"{VIYA_ENDPOINT}/mlPipelineAutomation/projects/{project_id}",
+                f"{VIYA_ENDPOINT}/mlPipelineAutomation/projects/{safe_project_id}",
                 params={"action": "retrainProject"},
                 content=json.dumps(project_body).encode(),
                 headers={

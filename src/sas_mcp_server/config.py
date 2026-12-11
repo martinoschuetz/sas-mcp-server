@@ -3,6 +3,7 @@
 
 import logging
 import os
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from fastmcp.server.auth.providers.jwt import JWTVerifier
@@ -273,6 +274,18 @@ if POSIT_CONNECT_OAUTH and ALLOW_RAW_BEARER:
     raise ConfigError(
         "ALLOW_RAW_BEARER cannot be combined with POSIT_CONNECT_OAUTH: on Posit Connect "
         "the Authorization header carries the Connect credential, not a Viya token."
+    )
+
+_base_host = (urlsplit(MCP_BASE_URL).hostname or "").strip().lower()
+if (
+    AUTH_ENABLED
+    and not POSIT_CONNECT_OAUTH
+    and _base_host not in ("", "localhost", "127.0.0.1", "::1")
+    and (not MCP_SIGNING_KEY or MCP_SIGNING_KEY == "default")
+):
+    raise ConfigError(
+        "MCP_SIGNING_KEY must be set to a strong secret (not 'default') when "
+        "serving authenticated HTTP on a non-localhost MCP_BASE_URL."
     )
 
 AUTHORIZATION_ENDPOINT = f"{VIYA_ENDPOINT}/SASLogon/oauth/authorize"

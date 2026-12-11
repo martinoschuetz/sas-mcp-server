@@ -3,16 +3,21 @@
 
 """Tier 2 — Data Operations & Files tools."""
 
+import ipaddress
 import mimetypes
+import os
+import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
+import anyio.to_thread
 import httpx
 from fastmcp import Context, FastMCP
 
-from ..config import MAX_UPLOAD_BYTES, SSL_VERIFY, VIYA_ENDPOINT
+from ..config import MAX_UPLOAD_BYTES, MCP_BASE_URL, SSL_VERIFY, VIYA_ENDPOINT
 from ..env import env_bool
 from ..helpers.folder_helpers import FolderError, create_folder_path, resolve_folder
 from ..viya_client import (
@@ -21,8 +26,9 @@ from ..viya_client import (
     get_paged_items,
     raise_for_viya_status,
     return_items,
+    url_path_segment,
 )
-from ._common import make_session_helpers
+from ._common import check_local_file_access, is_localhost_url, make_session_helpers
 
 
 # --- upload_data / upload_inline_data: source-format registry -----------------
@@ -161,6 +167,133 @@ def _source_too_large(source: str, size_bytes: int | None) -> dict[str, Any]:
     return error
 
 
+_MAX_UPLOAD_REDIRECTS = 5
+_BLOCKED_HOSTNAMES = frozenset(
+    {"localhost", "localhost.localdomain", "metadata", "metadata.google.internal", "instance-data"}
+)
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for globally routable unicast IP addresses."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    )
+
+
+def _resolve_host_ips(hostname: str, port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve *hostname* to all candidate IP addresses (separated for unit testability)."""
+    infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        addr = sockaddr[0]
+        if isinstance(addr, str):
+            ips.append(ipaddress.ip_address(addr.split("%", 1)[0]))
+    return ips
+
+
+def _host_matches_allowlist(hostname: str, allowlist: list[str]) -> bool:
+    host = hostname.lower().rstrip(".")
+    for entry in allowlist:
+        rule = entry.strip().lower().rstrip(".")
+        if not rule:
+            continue
+        if rule.startswith("."):
+            if host.endswith(rule) or host == rule.lstrip("."):
+                return True
+        elif host == rule:
+            return True
+    return False
+
+
+async def _validate_upload_url(url: str) -> dict[str, Any] | None:
+    """Validate that a caller-supplied upload URL cannot reach internal/private targets (SSRF guard)."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": f"Unsupported URL scheme {parsed.scheme!r}; only http and https are allowed.",
+        }
+    if parsed.username or parsed.password:
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": "URLs containing embedded credentials are not allowed.",
+        }
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": "URL must include a valid hostname.",
+        }
+    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": f"Fetching from internal or local hostname '{hostname}' is not allowed.",
+        }
+
+    raw_allow = os.getenv("ALLOWED_UPLOAD_HOSTS", "").strip()
+    if raw_allow:
+        allowed_hosts = [h for h in raw_allow.split(",") if h.strip()]
+        if allowed_hosts and not _host_matches_allowlist(hostname, allowed_hosts):
+            return {
+                "status": "url_not_allowed",
+                "url": url,
+                "message": f"Host '{hostname}' is not in ALLOWED_UPLOAD_HOSTS.",
+            }
+
+    try:
+        literal_ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if not _is_public_ip(literal_ip):
+            return {
+                "status": "url_not_allowed",
+                "url": url,
+                "message": f"Fetching from non-public IP address '{literal_ip}' is not allowed.",
+            }
+        return None
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        resolved_ips = await anyio.to_thread.run_sync(_resolve_host_ips, hostname, port)
+    except OSError as exc:
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": f"Could not resolve upload URL hostname '{hostname}': {exc}",
+        }
+    if not resolved_ips or any(not _is_public_ip(ip) for ip in resolved_ips):
+        return {
+            "status": "url_not_allowed",
+            "url": url,
+            "message": f"Host '{hostname}' resolves to a non-public IP address and is not allowed.",
+        }
+    return None
+
+
+def _local_file_upload_allowed() -> bool:
+    """True when server-side file reads are enabled (explicit env wins; remote HTTP fails safe)."""
+    if "ALLOW_LOCAL_FILE_UPLOAD" in os.environ:
+        return env_bool("ALLOW_LOCAL_FILE_UPLOAD", True)
+    return is_localhost_url(os.getenv("MCP_BASE_URL") or MCP_BASE_URL)
+
+
 async def _resolve_source_bytes(file_path: str | None, url: str | None) -> tuple[bytes | None, dict[str, Any] | None]:
     """Materialize the upload bytes server-side from ``file_path`` or ``url``.
 
@@ -172,7 +305,7 @@ async def _resolve_source_bytes(file_path: str | None, url: str | None) -> tuple
     exhausting the process. Returns ``(bytes, None)`` or ``(None, error)``.
     """
     if file_path:
-        if not env_bool("ALLOW_LOCAL_FILE_UPLOAD", True):
+        if not _local_file_upload_allowed():
             return None, {
                 "status": "file_upload_disabled",
                 "message": (
@@ -180,16 +313,9 @@ async def _resolve_source_bytes(file_path: str | None, url: str | None) -> tuple
                     "(ALLOW_LOCAL_FILE_UPLOAD=false). Use url or the upload_inline_data tool."
                 ),
             }
-        path = Path(file_path).expanduser()
-        if not path.is_file():
-            return None, {
-                "status": "file_not_found",
-                "file_path": file_path,
-                "message": (
-                    f"No readable file at '{file_path}' on the server host. In "
-                    "stdio mode that host is your local machine; pass an absolute path."
-                ),
-            }
+        path, path_error = check_local_file_access(file_path)
+        if path_error is not None or path is None:
+            return None, path_error
         try:
             size = path.stat().st_size
             if size > MAX_UPLOAD_BYTES:
@@ -201,29 +327,43 @@ async def _resolve_source_bytes(file_path: str | None, url: str | None) -> tuple
                 "file_path": file_path,
                 "message": str(exc),
             }
-    # url — fetch with a plain client (no Viya bearer on an external URL).
+    # url — fetch with a plain client (no Viya bearer on an external URL),
+    # validating the initial target and every redirect hop against SSRF.
     assert url is not None
+    current_url = url
     try:
-        async with (
-            httpx.AsyncClient(timeout=120.0, follow_redirects=True, verify=SSL_VERIFY) as fetch_client,
-            fetch_client.stream("GET", url) as fetch_resp,
-        ):
-            # Plain raise_for_status on purpose: this is an arbitrary caller-supplied
-            # URL, not Viya, so there is no vnd.sas.error+json body worth quoting
-            # and folding a third-party page into the message adds only noise.
-            fetch_resp.raise_for_status()
-            # Refuse on the declared size when there is one, but never trust
-            # it: the cap is enforced again while the body streams in, so an
-            # absent or lying Content-Length cannot blow past the limit.
-            declared = fetch_resp.headers.get("Content-Length")
-            if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
-                return None, _source_too_large("url", int(declared))
-            buf = bytearray()
-            async for chunk in fetch_resp.aiter_bytes():
-                buf += chunk
-                if len(buf) > MAX_UPLOAD_BYTES:
-                    return None, _source_too_large("url", None)
-            return bytes(buf), None
+        async with httpx.AsyncClient(timeout=120.0, follow_redirects=False, verify=SSL_VERIFY) as fetch_client:
+            for _hop in range(_MAX_UPLOAD_REDIRECTS + 1):
+                url_error = await _validate_upload_url(current_url)
+                if url_error is not None:
+                    return None, url_error
+                async with fetch_client.stream("GET", current_url) as fetch_resp:
+                    if fetch_resp.status_code in (301, 302, 303, 307, 308):
+                        location = fetch_resp.headers.get("location")
+                        if location:
+                            current_url = urljoin(current_url, location)
+                            continue
+                    # Plain raise_for_status on purpose: this is an arbitrary caller-supplied
+                    # URL, not Viya, so there is no vnd.sas.error+json body worth quoting
+                    # and folding a third-party page into the message adds only noise.
+                    fetch_resp.raise_for_status()
+                    # Refuse on the declared size when there is one, but never trust
+                    # it: the cap is enforced again while the body streams in, so an
+                    # absent or lying Content-Length cannot blow past the limit.
+                    declared = fetch_resp.headers.get("Content-Length")
+                    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+                        return None, _source_too_large("url", int(declared))
+                    buf = bytearray()
+                    async for chunk in fetch_resp.aiter_bytes():
+                        buf += chunk
+                        if len(buf) > MAX_UPLOAD_BYTES:
+                            return None, _source_too_large("url", None)
+                    return bytes(buf), None
+        return None, {
+            "status": "fetch_failed",
+            "url": url,
+            "message": f"Too many redirects (exceeded {_MAX_UPLOAD_REDIRECTS}).",
+        }
     except httpx.HTTPError as exc:
         return None, {"status": "fetch_failed", "url": url, "message": str(exc)}
 
@@ -254,10 +394,12 @@ async def _post_cas_upload(
     if sheet_name and fmt.excel_format:
         fields["sheetName"] = sheet_name
     content_type = "application/octet-stream" if fmt.binary else "text/csv"
+    safe_server = url_path_segment(server_id, "server_id")
+    safe_caslib = url_path_segment(caslib_name, "caslib_name")
     # The uploadTable API requires the ``file`` part to come *last*; httpx
     # serializes ``data`` fields before ``files``, so this satisfies that.
     resp = await client.post(
-        f"{VIYA_ENDPOINT}/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables",
+        f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables",
         data=fields,
         files={"file": (f"data.{fmt.key}", file_bytes, content_type)},
     )
@@ -303,11 +445,13 @@ _SOURCE_PAGES = 10
 
 async def _source_files(client: httpx.AsyncClient, server_id: str, caslib_name: str, table_name: str) -> list[str]:
     """The caslib's source files (or source tables) that hold *table_name*."""
+    safe_server = url_path_segment(server_id, "server_id")
+    safe_caslib = url_path_segment(caslib_name, "caslib_name")
     wanted = table_name.lower()
     found: list[str] = []
     for page in range(_SOURCE_PAGES):
         items, count = await get_paged_items(
-            f"/casManagement/servers/{server_id}/caslibs/{caslib_name}/sources",
+            f"/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/sources",
             client,
             limit=_SOURCE_PAGE,
             start=page * _SOURCE_PAGE,
@@ -325,8 +469,11 @@ async def _source_files(client: httpx.AsyncClient, server_id: str, caslib_name: 
 async def _table_info(
     client: httpx.AsyncClient, server_id: str, caslib_name: str, table_name: str
 ) -> dict[str, Any] | None:
+    safe_server = url_path_segment(server_id, "server_id")
+    safe_caslib = url_path_segment(caslib_name, "caslib_name")
+    safe_table = url_path_segment(table_name, "table_name")
     resp = await client.get(
-        f"{VIYA_ENDPOINT}/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables/{table_name}",
+        f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables/{safe_table}",
         headers={"Accept": "application/json"},
     )
     if resp.status_code == 404:
@@ -729,8 +876,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                         "overwrite it (call again with replace=true) or save under another target_name."
                     ),
                 }
+            safe_server = url_path_segment(server_id, "server_id")
+            safe_caslib = url_path_segment(caslib_name, "caslib_name")
+            safe_table = url_path_segment(table_name, "table_name")
             resp = await client.post(
-                f"{VIYA_ENDPOINT}/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables/{table_name}",
+                f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables/{safe_table}",
                 json={"caslibName": out_caslib, "tableName": out_name, "format": fmt, "replace": replace},
                 headers={"Content-Type": "application/vnd.sas.cas.table.save.request+json", "Accept": "*/*"},
             )
@@ -793,8 +943,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                         "again with allow_unsaved=true if the user agrees to lose it."
                     ),
                 }
+            safe_server = url_path_segment(server_id, "server_id")
+            safe_caslib = url_path_segment(caslib_name, "caslib_name")
+            safe_table = url_path_segment(table_name, "table_name")
             resp = await client.put(
-                f"{VIYA_ENDPOINT}/casManagement/servers/{server_id}/caslibs/{caslib_name}/tables/{table_name}/state",
+                f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_caslib}/tables/{safe_table}/state",
                 params={"value": "unloaded"},
                 headers={"Accept": "*/*"},
             )
@@ -813,7 +966,8 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         Args:
             file_id: ID of the file to download.
         """
+        safe_file_id = url_path_segment(file_id, "file_id")
         async with viya_session("download_file", ctx) as client:
-            resp = await client.get(f"{VIYA_ENDPOINT}/files/files/{file_id}/content")
+            resp = await client.get(f"{VIYA_ENDPOINT}/files/files/{safe_file_id}/content")
             raise_for_viya_status(resp)
             return resp.text

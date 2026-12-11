@@ -13,7 +13,7 @@ from httpx import Response
 from sas_mcp_server.config import VIYA_ENDPOINT
 from sas_mcp_server.helpers import fqa_issue_sas as sas
 from sas_mcp_server.tools import fqa_issue_tools as tools
-from sas_mcp_server.tools._access import READ_ONLY_TOOLS, WRITE_TOOLS
+from sas_mcp_server.tools._access import WRITE_TOOLS
 from sas_mcp_server.tools.iot import register
 
 RUNS = [
@@ -244,7 +244,8 @@ def _mock_runs():
 
 
 def test_tools_are_classified():
-    assert "build_alert_issues_tool" in READ_ONLY_TOOLS
+    # Both tools submit SAS Compute/CAS snippets (server-side work, matching query_data policy).
+    assert "build_alert_issues_tool" in WRITE_TOOLS
     assert "save_alert_issue_registry_tool" in WRITE_TOOLS
 
 

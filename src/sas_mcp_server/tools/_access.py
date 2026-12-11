@@ -139,7 +139,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_filter_attribute_values_tool",
         "get_alert_filters_tool",
         "get_analysis_execution_capabilities",
-        "list_alerts_for_run_tool",
         "list_data_selections_tool",
         "list_emerging_issue_runs_tool",
         "list_folders_and_projects_tool",
@@ -148,12 +147,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "list_iot_analyses_tool",
         "list_iot_models_tool",
         "list_iot_projects_tool",
-        "triage_emerging_issue_runs_tool",
-        "inspect_emerging_issue_alert_context_tool",
-        "run_fqa_preflight_checks_tool",
-        "screen_common_cause_candidates_tool",
-        "build_alert_issues_tool",
-        "evaluate_subpopulation_lift_and_coverage_tool",
         "test_iot_step_lookups",
         "audit_iot_folder_analyses",
         # Tier 9 — Business Glossary
@@ -173,7 +166,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_genai_agent",
         "list_genai_sources",
         "list_genai_llms",
-        "query_genai_agent",
         "esp_get_project_xml",
         # Tier 15 — Custom Analysis Framework
         "describe_caf_schema",  # bundled catalog, no network
@@ -181,7 +173,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_analysis_type",
         "get_analysis_type_steps",
         "export_analysis_type",
-        "read_local_analysis_type_package",
         "list_analysis_type_lookups",
         # Both are pure functions over their arguments: they render and check a
         # package in memory and upload nothing.
@@ -208,6 +199,14 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "force_delete_fqa_object_tool",
         "synthesize_root_cause_data_selection_tool",
         "save_alert_issue_registry_tool",
+        # Spawns SAS Compute / CAS sessions (server-side work, like query_data):
+        "list_alerts_for_run_tool",
+        "triage_emerging_issue_runs_tool",
+        "inspect_emerging_issue_alert_context_tool",
+        "run_fqa_preflight_checks_tool",
+        "screen_common_cause_candidates_tool",
+        "build_alert_issues_tool",
+        "evaluate_subpopulation_lift_and_coverage_tool",
         # Tier 0
         "execute_sas_code",  # arbitrary code — can perform any verb
         "reset_compute_session",  # destroys the caller's session state
@@ -361,9 +360,12 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "run_performance_definition",  # scores and writes results to ModelPerformanceData
         "set_kpi_alert_rule",
         "delete_kpi_alert_rule",
+        # Tiers 13 & 14
+        "query_genai_agent",  # invokes stateful LLM agent session (server-side work)
         "esp_deploy_project",
         "esp_delete_project",
         # Tier 15 — Custom Analysis Framework
+        "read_local_analysis_type_package",  # reads server's local filesystem
         "create_analysis_type",
         "update_analysis_type",
         "set_analysis_type_state",

@@ -2,10 +2,64 @@
 
 import asyncio
 import re
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastmcp import Context, FastMCP
+
+_MAX_REGEX_LEN = 256
+_MAX_LINE_SCAN_CHARS = 4096
+_SEARCH_TIME_BUDGET_SECONDS = 2.0
+
+
+def _has_nested_quantifier(nodes: object, in_repeat: bool = False) -> bool:
+    """Walk a parsed stdlib regex AST and return True if any quantifier is nested."""
+    re_parser = getattr(re, "_parser", None)
+    if re_parser is None:
+        return False
+    repeat_ops = {
+        getattr(re_parser, name, None)
+        for name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
+    }
+    subpattern_op = getattr(re_parser, "SUBPATTERN", None)
+    branch_op = getattr(re_parser, "BRANCH", None)
+    assert_ops = {getattr(re_parser, "ASSERT", None), getattr(re_parser, "ASSERT_NOT", None)}
+
+    for op, av in nodes:  # type: ignore[union-attr]
+        if op in repeat_ops:
+            _min_c, _max_c, sub = av
+            if in_repeat:
+                return True
+            if _has_nested_quantifier(sub, in_repeat=True):
+                return True
+        elif op == subpattern_op:
+            if _has_nested_quantifier(av[3], in_repeat=in_repeat):
+                return True
+        elif op == branch_op:
+            if any(_has_nested_quantifier(branch, in_repeat=in_repeat) for branch in av[1]):
+                return True
+        elif op in assert_ops and _has_nested_quantifier(av[1], in_repeat=in_repeat):
+            return True
+    return False
+
+
+def _validate_regex_pattern(pattern: str) -> str | None:
+    """Return an error string if *pattern* is too long or vulnerable to ReDoS."""
+    if len(pattern) > _MAX_REGEX_LEN:
+        return f"Invalid regular expression: pattern length ({len(pattern)}) exceeds limit ({_MAX_REGEX_LEN})."
+    re_parser = getattr(re, "_parser", None)
+    if re_parser is not None:
+        try:
+            parsed = re_parser.parse(pattern)
+        except re.error as exc:
+            return f"Invalid regular expression: {exc}"
+        if _has_nested_quantifier(parsed):
+            return (
+                "Unsafe regular expression: nested quantifiers are not allowed "
+                "(ReDoS protection). Simplify the pattern or set regex=False."
+            )
+    return None
 
 # Use /app/knowledge if in docker, otherwise resolve the local knowledge/ dir relative to this file
 LOCAL_KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent.parent.parent / "knowledge"
@@ -83,6 +137,10 @@ def _read_slice(path: Path, start_line: int, max_chars: int) -> str:
 
 
 def _search(domain_path: Path, pattern: str, regex: bool, path_glob: str | None, max_results: int) -> str:
+    if regex:
+        regex_err = _validate_regex_pattern(pattern)
+        if regex_err is not None:
+            return regex_err
     try:
         rx = re.compile(pattern if regex else re.escape(pattern), re.IGNORECASE)
     except re.error as exc:
@@ -92,11 +150,18 @@ def _search(domain_path: Path, pattern: str, regex: bool, path_glob: str | None,
         files = [p for p in files if p.relative_to(domain_path).match(path_glob)]
     hits: list[str] = []
     truncated = False
+    timed_out = False
+    deadline = time.monotonic() + _SEARCH_TIME_BUDGET_SECONDS
     for path in files:
         topic = _topic_name(domain_path, path)
         with open(path, encoding="utf-8-sig", errors="replace") as f:
             for lineno, line in enumerate(f, start=1):
-                if rx.search(line):
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    truncated = True
+                    break
+                scan_line = line[:_MAX_LINE_SCAN_CHARS] if len(line) > _MAX_LINE_SCAN_CHARS else line
+                if rx.search(scan_line):
                     text = line.strip()
                     if len(text) > 300:
                         text = text[:300] + "..."
@@ -106,9 +171,14 @@ def _search(domain_path: Path, pattern: str, regex: bool, path_glob: str | None,
                         break
         if truncated:
             break
+    if timed_out and not hits:
+        return "Search timed out before finding matches; refine pattern or set regex=False."
     if not hits:
         return f"No matches for '{pattern}' in {len(files)} file(s)."
-    header = f"{len(hits)} match(es){' (truncated; refine pattern or path_glob)' if truncated else ''}:"
+    suffix = " (timed out; refine pattern)" if timed_out else (
+        " (truncated; refine pattern or path_glob)" if truncated else ""
+    )
+    header = f"{len(hits)} match(es){suffix}:"
     return header + "\n" + "\n".join(hits)
 
 

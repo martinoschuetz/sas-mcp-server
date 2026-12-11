@@ -19,10 +19,8 @@ specifically to keep a model off the two hardest paths:
   Analytics into a step template, instead of generating BIRD XML blind.
 """
 
-import os
 import uuid
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
@@ -42,16 +40,24 @@ from ..helpers.caf_registry import (
     REPORT_CONTENT_XML_ACCEPT,
     ZIP_MEDIA_TYPE,
 )
-from ..viya_client import delete_resource, get_json, get_paged_items, logger, raise_for_viya_status
-from ._common import coerce_json_dict, make_session_helpers
+from ..viya_client import (
+    delete_resource,
+    get_json,
+    get_paged_items,
+    logger,
+    raise_for_viya_status,
+    url_path_segment,
+)
+from ._common import check_local_file_access, coerce_json_dict, make_session_helpers
 
 JsonDict = Annotated[dict[str, Any], BeforeValidator(coerce_json_dict)]
 
 
 async def _fetch_package(client: Any, name: str) -> dict[str, Any]:
     """GET an analysis type as its zip and unpack it."""
+    safe_name = url_path_segment(name, "name")
     resp = await client.get(
-        f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=name)}",
+        f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=safe_name)}",
         headers={"Accept": ZIP_MEDIA_TYPE},
     )
     raise_for_viya_status(resp)
@@ -235,18 +241,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             include_templates: Return the Go/BIRD report templates too.
             step_id: Return only this step's template.
         """
-        import os
-        from pathlib import Path
-
-        if os.getenv("ALLOW_LOCAL_FILE_UPLOAD", "true").lower() in ("false", "0", "no", "off"):
-            return {
-                "status": "file_upload_disabled",
-                "message": "Reading local files is disabled by ALLOW_LOCAL_FILE_UPLOAD=false.",
-            }
-
-        file_path = Path(path)
-        if not file_path.exists():
-            return {"status": "error", "message": f"File not found: {path}"}
+        file_path, path_err = check_local_file_access(path)
+        if path_err is not None or file_path is None:
+            if path_err and path_err.get("status") == "file_not_found":
+                return {"status": "error", "message": f"File not found: {path}"}
+            return path_err or {"status": "error", "message": f"File not found: {path}"}
 
         file_size = file_path.stat().st_size
         if file_size > MAX_UPLOAD_BYTES:
@@ -549,9 +548,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             }
 
         data, manifest = caf.build_package(spec)
+        safe_name = url_path_segment(name, "name")
         async with viya_session("update_analysis_type", ctx) as client:
             result = await caf.upload_package(
-                client, MODEL_PATH.format(name=name), data, f"{name}.zip", method="PUT"
+                client, MODEL_PATH.format(name=safe_name), data, f"{name}.zip", method="PUT"
             )
         return {**result, "name": name, "package": manifest, "bytes": len(data)}
 
@@ -573,9 +573,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         """
         if state not in ("active", "inactive"):
             return {"status": "invalid_state", "message": "state must be 'active' or 'inactive'."}
+        safe_name = url_path_segment(name, "name")
         async with viya_session("set_analysis_type_state", ctx) as client:
             resp = await client.patch(
-                f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=name)}",
+                f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=safe_name)}",
                 params={"state": state},
                 headers={"Accept": MODEL_ACCEPT},
             )
@@ -596,8 +597,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         Args:
             name: The analysis type to delete.
         """
+        safe_name = url_path_segment(name, "name")
         async with viya_session("delete_analysis_type", ctx) as client:
-            await delete_resource(MODEL_PATH.format(name=name), client)
+            await delete_resource(MODEL_PATH.format(name=safe_name), client)
             return {"status": "deleted", "name": name}
 
     @mcp.tool()
@@ -642,15 +644,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             activate: Activate the model via ``PATCH ?state=active`` after upload.
             skip_validation: Upload despite blocking validation errors.
         """
-        if os.getenv("ALLOW_LOCAL_FILE_UPLOAD", "true").lower() in ("false", "0", "no", "off"):
-            return {
-                "status": "file_upload_disabled",
-                "message": "Reading local files is disabled by ALLOW_LOCAL_FILE_UPLOAD=false.",
-            }
-
-        file_path = Path(path)
-        if not file_path.exists():
-            return {"status": "error", "message": f"Path not found: {path}"}
+        file_path, path_err = check_local_file_access(path, allow_dir=True)
+        if path_err is not None or file_path is None:
+            return path_err or {"status": "error", "message": f"Path not found: {path}"}
 
         if file_path.is_dir():
             try:
@@ -713,18 +709,19 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 "message": "Nothing was uploaded. Fix these, or pass skip_validation=true.",
             }
 
+        safe_target_name = url_path_segment(target_name, "name") if target_name else ""
         async with viya_session("deploy_local_analysis_type_package", ctx) as client:
             if mode == "create":
                 method, url, mode_used = "POST", MODELS_PATH, "create"
             elif mode == "update":
-                method, url, mode_used = "PUT", MODEL_PATH.format(name=target_name), "update"
+                method, url, mode_used = "PUT", MODEL_PATH.format(name=safe_target_name), "update"
             else:
                 probe = await client.get(
-                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=target_name)}",
+                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=safe_target_name)}",
                     headers={"Accept": MODEL_ACCEPT},
                 )
                 if probe.status_code == 200:
-                    method, url, mode_used = "PUT", MODEL_PATH.format(name=target_name), "update"
+                    method, url, mode_used = "PUT", MODEL_PATH.format(name=safe_target_name), "update"
                 elif probe.status_code == 404:
                     method, url, mode_used = "POST", MODELS_PATH, "create"
                 else:
@@ -744,7 +741,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             activated = False
             if activate:
                 patch_resp = await client.patch(
-                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=target_name)}",
+                    f"{VIYA_ENDPOINT}{MODEL_PATH.format(name=safe_target_name)}",
                     params={"state": "active"},
                     headers={"Accept": MODEL_ACCEPT},
                 )
@@ -792,9 +789,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             step_id: Step ID to inspect.
             check_cas_schema: When true (default), verify CAS tables, row counts, and referenced columns.
         """
+        safe_analysis_id = url_path_segment(analysis_id, "analysis_id")
+        safe_step_id = url_path_segment(step_id, "step_id")
         async with viya_session("inspect_iot_step_output", ctx) as client:
             resp = await client.post(
-                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}/steps/{step_id}/outputs",
+                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{safe_analysis_id}/steps/{safe_step_id}/outputs",
                 json={},
                 headers={"Accept": "application/json", "Content-Type": "application/json"},
             )
@@ -823,8 +822,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                             }
                         )
                         continue
+                    safe_server = url_path_segment(server, "server")
+                    safe_library = url_path_segment(library, "library")
+                    safe_table = url_path_segment(table, "table")
                     tbl_resp = await client.get(
-                        f"{VIYA_ENDPOINT}/casManagement/servers/{server}/caslibs/{library}/tables/{table}",
+                        f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_library}/tables/{safe_table}",
                         headers={"Accept": "application/json"},
                     )
                     if tbl_resp.status_code == 404:
@@ -844,7 +846,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                     tbl_data = tbl_resp.json()
                     row_count = tbl_data.get("rowCount", tbl_data.get("rows", 0))
                     cols_resp = await client.get(
-                        f"{VIYA_ENDPOINT}/casManagement/servers/{server}/caslibs/{library}/tables/{table}/columns",
+                        f"{VIYA_ENDPOINT}/casManagement/servers/{safe_server}/caslibs/{safe_library}/tables/{safe_table}/columns",
                         params={"limit": 500},
                         headers={"Accept": "application/json"},
                     )
@@ -912,9 +914,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             parent_folder_uri: Optional folder URI for the transient report.
             size: Image render size (default ``"1400x900"``).
         """
+        safe_analysis_id = url_path_segment(analysis_id, "analysis_id")
+        safe_step_id = url_path_segment(step_id, "step_id")
         async with viya_session("verify_iot_step_rendering", ctx) as client:
             out_resp = await client.post(
-                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{analysis_id}/steps/{step_id}/outputs",
+                f"{VIYA_ENDPOINT}/iotAnalysis/analyses/{safe_analysis_id}/steps/{safe_step_id}/outputs",
                 json={},
                 headers={"Accept": "application/json", "Content-Type": "application/json"},
             )

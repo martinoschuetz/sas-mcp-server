@@ -26,7 +26,7 @@ from pydantic import BeforeValidator
 
 from .. import config
 from ..helpers import model_helpers as mh
-from ..viya_client import contains_filter, filter_literal, get_paged_items, raise_for_viya_status
+from ..viya_client import contains_filter, filter_literal, get_paged_items, raise_for_viya_status, url_path_segment
 from ._common import coerce_json_list, make_session_helpers
 
 _SAS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
@@ -463,29 +463,30 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                         "not this one."
                     ),
                 }
+            safe_project_id = url_path_segment(project_id, "project_id")
             fields = mh.project_target_fields(project, model)
             if fields:
                 updated = {key: value for key, value in project.items() if key != "links"}
                 updated.update(fields)
                 resp = await client.put(
-                    f"{config.VIYA_ENDPOINT}/modelRepository/projects/{project_id}",
+                    f"{config.VIYA_ENDPOINT}/modelRepository/projects/{safe_project_id}",
                     json=updated,
                     headers={"Content-Type": mh.PROJECT_TYPE, "If-Match": etag, **_JSON},
                 )
                 raise_for_viya_status(resp)
             variables, _ = await get_paged_items(
-                f"/modelRepository/projects/{project_id}/variables", client, limit=1000
+                f"/modelRepository/projects/{safe_project_id}/variables", client, limit=1000
             )
             new_variables = mh.missing_project_variables(variables, model)
             if new_variables:
                 resp = await client.post(
-                    f"{config.VIYA_ENDPOINT}/modelRepository/projects/{project_id}/variables",
+                    f"{config.VIYA_ENDPOINT}/modelRepository/projects/{safe_project_id}/variables",
                     json={"items": new_variables},
                     headers={"Content-Type": mh.COLLECTION_TYPE, **_JSON},
                 )
                 raise_for_viya_status(resp)
             resp = await client.post(
-                f"{config.VIYA_ENDPOINT}/modelRepository/projects/{project_id}/champion",
+                f"{config.VIYA_ENDPOINT}/modelRepository/projects/{safe_project_id}/champion",
                 params={"modelId": model_id},
                 headers=_JSON,
             )
@@ -742,7 +743,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 model = await mh.fetch_model(client, model_id)
             except mh.ModelError as exc:
                 return {"status": "not_found", "message": str(exc)}
-            resp = await client.get(f"{config.VIYA_ENDPOINT}/modelPublish/destinations/{destination}", headers=_JSON)
+            safe_destination = url_path_segment(destination, "destination_name")
+            resp = await client.get(
+                f"{config.VIYA_ENDPOINT}/modelPublish/destinations/{safe_destination}", headers=_JSON
+            )
             if resp.status_code == 404:
                 return {
                     "status": "not_found",
@@ -847,8 +851,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         async with viya_session("validate_published_model", ctx) as client:
             token = await get_token(ctx)
             if published_model_id:
+                safe_pub_id = url_path_segment(published_model_id, "published_model_id")
                 resp = await client.get(
-                    f"{config.VIYA_ENDPOINT}/modelPublish/models/{published_model_id}", headers=_JSON
+                    f"{config.VIYA_ENDPOINT}/modelPublish/models/{safe_pub_id}", headers=_JSON
                 )
                 if resp.status_code == 404:
                     return {"status": "not_found", "message": f"No published model {published_model_id!r}."}
@@ -1092,8 +1097,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
 
     async def _calculate_kpis(client: httpx.AsyncClient, project_id: str) -> list[dict[str, Any]]:
         """Have Model Manager calculate the project's KPIs from its performance results."""
+        safe_project_id = url_path_segment(project_id, "project_id")
         resp = await client.post(
-            f"{config.VIYA_ENDPOINT}/modelManagement/projects/{project_id}/kpis",
+            f"{config.VIYA_ENDPOINT}/modelManagement/projects/{safe_project_id}/kpis",
             json={},
             headers={"Content-Type": "application/json", "Accept": mh.COLLECTION_TYPE},
         )
@@ -1104,10 +1110,11 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
 
     async def _alerts(client: httpx.AsyncClient, project_id: str, model_id: str | None) -> dict[str, Any]:
         """How the champion (or a model) stands against the project's KPI alert rules."""
+        safe_project_id = url_path_segment(project_id, "project_id")
         label = model_id
         if not model_id:
             resp = await client.get(
-                f"{config.VIYA_ENDPOINT}/modelRepository/projects/{project_id}/champion", headers=_JSON
+                f"{config.VIYA_ENDPOINT}/modelRepository/projects/{safe_project_id}/champion", headers=_JSON
             )
             if resp.status_code == 404:
                 return {
@@ -1117,8 +1124,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             raise_for_viya_status(resp)
             champion = resp.json()
             model_id, label = champion.get("id"), champion.get("name")
+        safe_model_id = url_path_segment(str(model_id), "model_id")
         resp = await client.get(
-            f"{config.VIYA_ENDPOINT}/modelManagement/projects/{project_id}/models/{model_id}/healthMetrics",
+            f"{config.VIYA_ENDPOINT}/modelManagement/projects/{safe_project_id}/models/{safe_model_id}/healthMetrics",
             params={"limit": 500},
             headers=_JSON,
         )
@@ -1271,9 +1279,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             model_id: Check this model against the rules instead of the champion.
             limit: Maximum KPIs (default 100).
         """
+        safe_project_id = url_path_segment(project_id, "project_id")
         async with viya_session("get_project_kpis", ctx) as client:
             resp = await client.get(
-                f"{config.VIYA_ENDPOINT}/modelManagement/projects/{project_id}/kpis",
+                f"{config.VIYA_ENDPOINT}/modelManagement/projects/{safe_project_id}/kpis",
                 params={"limit": limit},
                 headers={"Accept": mh.COLLECTION_TYPE},
             )
@@ -1282,7 +1291,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             raise_for_viya_status(resp)
             data = resp.json()
             kpis = [{k: v for k, v in item.items() if k != "links"} for item in data.get("items", [])]
-            rules, _ = await get_paged_items(f"/modelManagement/projects/{project_id}/alertRules", client, limit=500)
+            rules, _ = await get_paged_items(
+                f"/modelManagement/projects/{safe_project_id}/alertRules", client, limit=500
+            )
             result: dict[str, Any] = {
                 "project_id": project_id,
                 "count": data.get("count", len(kpis)),

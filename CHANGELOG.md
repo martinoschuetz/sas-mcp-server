@@ -7,7 +7,12 @@
 
 ### Added & Changed (Fork Alignment — `Aligned to mcp server v1.25.1`)
 - **Workstream 1 Hardening (`238e11c`):** Added `move_folder_member_tool` (`WRITE_TOOLS`, `IDEMPOTENT_WRITE_TOOLS`), single `perSection` multi-section SVG QA with cold-stub polling in `verify_report_rendering`, ICU folder hygiene guardrails in `add_folder_member_tool` & `audit_iot_folder_analyses`, optional `data_selection_id` on `create_iot_analysis_tool`, 5 new static CAF/VA validation rules in `caf_helpers.py`, and upgraded `sas-caf` (`v2.3.0`), `sas-va` (`v1.1.0`), and `sas-anomaly` (`v1.1.0`).
-- **Tool Surface:** **266 tools across 17 tiers (`0`–`16`: 143 in `0`–`11` + 123 in `12`–`16`)**, partitioned into **123 `READ_ONLY_TOOLS`** and **143 `WRITE_TOOLS`**, with **12 MCP Apps interactive views** and **9 domain skills**.
+- **Tool Surface:** **266 tools across 17 tiers (`0`–`16`: 143 in `0`–`11` + 123 in `12`–`16`)**, partitioned into **114 `READ_ONLY_TOOLS`** and **152 `WRITE_TOOLS`**, with **12 MCP Apps interactive views** and **9 domain skills**.
+- **Security Hardening (`81` regression tests in `tests/test_security_regressions.py`):**
+  - Hardened `evaluate_subpopulation_lift_and_coverage_tool` (`_sanitize_sql_where`) and `query_data` (`COMMENTS_AND_SQ_STRINGS`) against SAS macro/SQL injection (including `--` comment macro expansion).
+  - Added SSRF protection (`_validate_upload_url` blocking private/loopback/link-local/metadata IPs, DNS rebinding, and per-hop redirect validation, plus optional `ALLOWED_UPLOAD_HOSTS`).
+  - Added remote-HTTP fail-safe for `ALLOW_LOCAL_FILE_UPLOAD`, optional `LOCAL_UPLOAD_ROOT` confinement, CAF folder path-traversal guards (`hydrate_local_caf_folder`), and streaming zip decompression bounds (`read_package`).
+  - Enforced fail-fast `ConfigError` when `MCP_SIGNING_KEY` is unset/`"default"` on non-localhost authenticated HTTP, moved 9 compute/local-file/GenAI-query tools to `WRITE_TOOLS`, added `url_path_segment()` encoding across REST tool paths, and added ReDoS guards in `search_knowledge`.
 
 ## [1.25.0] - 2026-12-08
 

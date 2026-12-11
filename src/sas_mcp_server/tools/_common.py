@@ -14,14 +14,19 @@ subset of tiers can be registered on its own.
 """
 
 import json
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastmcp import Context
 from pydantic import AliasChoices, Field
 
+from .. import config
+from ..env import env_bool
 from ..viya_client import logger, make_client
 from ..viya_utils import get_cached_session
 
@@ -103,6 +108,74 @@ def coerce_json_dict(value: Any) -> Any:
             raise ValueError("expected a JSON object; the string decodes to a non-object value.")  # noqa: TRY004
         return parsed
     return value
+
+
+def is_localhost_url(url: str | None) -> bool:
+    """True when *url* targets loopback/localhost (or is unset)."""
+    if not url:
+        return True
+    host = (urlsplit(url).hostname or "").strip().lower()
+    return host in ("", "localhost", "127.0.0.1", "::1")
+
+
+def check_local_file_access(
+    raw_path: str,
+    *,
+    allow_dir: bool = False,
+) -> tuple[Path | None, dict[str, Any] | None]:
+    """Validate whether reading *raw_path* from the server's local filesystem is permitted.
+
+    Enforces two controls:
+    1. ``ALLOW_LOCAL_FILE_UPLOAD`` — when explicitly set, that boolean governs.
+       When unset, localhost/stdio deployments default to ``True`` while remote
+       HTTP deployments (non-localhost ``MCP_BASE_URL``) fail safe to ``False``.
+    2. ``LOCAL_UPLOAD_ROOT`` — when configured, the resolved path must remain
+       inside that root directory (prevents reading arbitrary host/container files).
+    """
+    if "ALLOW_LOCAL_FILE_UPLOAD" in os.environ:
+        allowed = env_bool("ALLOW_LOCAL_FILE_UPLOAD", True)
+    else:
+        base_url = os.getenv("MCP_BASE_URL") or config.MCP_BASE_URL
+        allowed = is_localhost_url(base_url)
+
+    if not allowed:
+        return None, {
+            "status": "file_upload_disabled",
+            "message": (
+                "Server-side file reads are disabled "
+                "(ALLOW_LOCAL_FILE_UPLOAD=false). Use url or the upload_inline_data tool."
+            ),
+        }
+
+    path = Path(raw_path).expanduser()
+    resolved = path.resolve()
+
+    root_raw = os.getenv("LOCAL_UPLOAD_ROOT", "").strip()
+    if root_raw:
+        root_resolved = Path(root_raw).expanduser().resolve()
+        if not resolved.is_relative_to(root_resolved):
+            return None, {
+                "status": "file_path_not_allowed",
+                "file_path": raw_path,
+                "message": (
+                    f"Path '{raw_path}' is outside the configured LOCAL_UPLOAD_ROOT directory."
+                ),
+            }
+
+    if allow_dir:
+        if not resolved.exists():
+            return None, {"status": "error", "message": f"Path not found: {raw_path}"}
+    elif not resolved.is_file():
+        return None, {
+            "status": "file_not_found",
+            "file_path": raw_path,
+            "message": (
+                f"No readable file at '{raw_path}' on the server host. In "
+                "stdio mode that host is your local machine; pass an absolute path."
+            ),
+        }
+
+    return resolved, None
 
 
 def make_session_helpers(get_token: Callable[[Context], Awaitable[str]]):

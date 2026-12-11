@@ -40,6 +40,7 @@ from ..viya_client import (
     put_json,
     raise_for_viya_status,
     return_items,
+    url_path_segment,
 )
 from ._common import coerce_json_list, make_session_helpers
 from .decisioning_lifecycle import register_lifecycle_tools
@@ -708,9 +709,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         Args:
             decision_id: The decision flow UUID (not its name — list_decision_flows returns both).
         """
+        safe_decision_id = url_path_segment(decision_id, "decision_id")
         async with viya_session("get_decision_flow_code", ctx) as client:
             resp = await client.get(
-                f"{VIYA_ENDPOINT}/decisions/flows/{decision_id}/code",
+                f"{VIYA_ENDPOINT}/decisions/flows/{safe_decision_id}/code",
                 headers={"Accept": "text/vnd.sas.source.ds2"},
             )
             raise_for_viya_status(resp)
@@ -743,8 +745,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             decision_id: The decision flow UUID (not its name — list_decision_flows returns both).
             limit: Maximum number of results to return (default 20).
         """
+        safe_decision_id = url_path_segment(decision_id, "decision_id")
         async with viya_session("list_decision_flow_revisions", ctx) as client:
-            items, _ = await get_paged_items(f"/decisions/flows/{decision_id}/revisions", client, limit=limit)
+            items, _ = await get_paged_items(f"/decisions/flows/{safe_decision_id}/revisions", client, limit=limit)
             return return_items(items, ["id", "creationTimeStamp"])
 
     @mcp.tool()
@@ -755,8 +758,10 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             decision_id: The decision flow UUID (not its name — list_decision_flows returns both).
             revision_id: The revision UUID.
         """
+        safe_decision_id = url_path_segment(decision_id, "decision_id")
+        safe_revision_id = url_path_segment(revision_id, "revision_id")
         async with viya_session("get_decision_flow_revision", ctx) as client:
-            return await get_json(f"/decisions/flows/{decision_id}/revisions/{revision_id}", client)
+            return await get_json(f"/decisions/flows/{safe_decision_id}/revisions/{safe_revision_id}", client)
 
     @mcp.tool()
     async def publish_decision_flow(
@@ -811,11 +816,13 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
                 has this name (default false: such a publish fails). Scoring
                 through the module then runs this revision.
         """
+        safe_decision_id = url_path_segment(decision_id, "decision_id")
+        safe_revision_id = url_path_segment(revision_id, "revision_id")
         async with viya_session("publish_decision_flow", ctx) as client:
             # Code for the default target (CAS) reads lookup tables as CAS formats,
             # which MAS refuses ("Unrecognized format").
             code_resp = await client.get(
-                f"{VIYA_ENDPOINT}/decisions/flows/{decision_id}/revisions/{revision_id}/code",
+                f"{VIYA_ENDPOINT}/decisions/flows/{safe_decision_id}/revisions/{safe_revision_id}/code",
                 headers={"Accept": "text/vnd.sas.source.ds2"},
                 params={"codeTarget": "microAnalyticService"},
             )

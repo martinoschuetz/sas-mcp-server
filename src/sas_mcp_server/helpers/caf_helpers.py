@@ -654,6 +654,23 @@ def build_package(spec: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
 
 
 _MAX_PACKAGE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+_ZIP_READ_CHUNK_BYTES = 64 * 1024
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member_name: str, remaining: int) -> bytes:
+    """Read *member_name* in chunks, enforcing *remaining* on actual decompressed bytes."""
+    buf = bytearray()
+    with zf.open(member_name, "r") as stream:
+        while True:
+            chunk = stream.read(_ZIP_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > remaining:
+                raise ValueError(
+                    f"Package decompressed size exceeds safety limit ({_MAX_PACKAGE_UNCOMPRESSED_BYTES} bytes)."
+                )
+    return bytes(buf)
 
 
 def read_package(data: bytes) -> dict[str, Any]:
@@ -670,18 +687,33 @@ def read_package(data: bytes) -> dict[str, Any]:
         if not input_names:
             raise ValueError(f"No input.xml in the package; it holds {names}.")
         input_name = input_names[0]
-        input_xml = zf.read(input_name).decode("utf-8")
-        templates = {
-            n.rsplit("/", 1)[-1][: -len(TEMPLATE_SUFFIX)]: zf.read(n).decode("utf-8", "replace")
-            for n in names
-            if n.endswith(TEMPLATE_SUFFIX)
-        }
+        remaining = _MAX_PACKAGE_UNCOMPRESSED_BYTES
+        raw_xml = _read_zip_member_bounded(zf, input_name, remaining)
+        remaining -= len(raw_xml)
+        input_xml = raw_xml.decode("utf-8")
+        templates: dict[str, str] = {}
+        for n in names:
+            if n.endswith(TEMPLATE_SUFFIX):
+                raw_tmpl = _read_zip_member_bounded(zf, n, remaining)
+                remaining -= len(raw_tmpl)
+                templates[n.rsplit("/", 1)[-1][: -len(TEMPLATE_SUFFIX)]] = raw_tmpl.decode("utf-8", "replace")
     return {
         "folder": input_name.rsplit("/", 1)[0] if "/" in input_name else "",
         "input_xml": input_xml,
         "templates": templates,
         "spec": parse_input_xml(input_xml),
     }
+
+
+def _resolve_within_folder(folder_resolved: Path, relative: str, label: str) -> Path:
+    """Resolve *relative* under *folder_resolved* and refuse any path traversal or symlink escape."""
+    rel_path = Path(relative)
+    if rel_path.is_absolute():
+        raise ValueError(f"Unsafe {label} path {relative!r}: absolute paths are not allowed inside a CAF spec.")
+    candidate = (folder_resolved / rel_path).resolve()
+    if not candidate.is_relative_to(folder_resolved):
+        raise ValueError(f"Unsafe {label} path {relative!r}: escapes CAF folder {folder_resolved}.")
+    return candidate
 
 
 def hydrate_local_caf_folder(folder_path: Path) -> dict[str, Any]:
@@ -691,7 +723,7 @@ def hydrate_local_caf_folder(folder_path: Path) -> dict[str, Any]:
     package a raw CAF source folder (``spec.json`` + ``steps/<STEP_ID>.sas`` +
     ``output/<STEP_ID>_vaoutput.template``) without building a zip first.
     """
-    folder = Path(folder_path)
+    folder = Path(folder_path).resolve()
     spec_path = folder / "spec.json"
     if not spec_path.exists():
         raise FileNotFoundError(f"Missing spec.json in CAF directory: {folder}")
@@ -703,8 +735,8 @@ def hydrate_local_caf_folder(folder_path: Path) -> dict[str, Any]:
     for step in hydrated.get("steps", []):
         step_id = str(_pick(step, "id", "step_id", default=""))
         explicit_code = "code_file" in step
-        code_rel = step.pop("code_file", f"steps/{step_id}.sas")
-        code_path = folder / code_rel
+        code_rel = str(step.pop("code_file", f"steps/{step_id}.sas"))
+        code_path = _resolve_within_folder(folder, code_rel, "code_file")
         if explicit_code and not code_path.exists():
             raise FileNotFoundError(f"Missing step SAS file for {step_id}: {code_path}")
         if code_path.exists():
@@ -712,10 +744,10 @@ def hydrate_local_caf_folder(folder_path: Path) -> dict[str, Any]:
 
         explicit_tmpl = "vaoutput_template_file" in step
         default_tmpl_rel = f"output/{template_filename(step_id)}"
-        tmpl_rel = step.pop("vaoutput_template_file", default_tmpl_rel)
-        tmpl_path = folder / tmpl_rel
+        tmpl_rel = str(step.pop("vaoutput_template_file", default_tmpl_rel))
+        tmpl_path = _resolve_within_folder(folder, tmpl_rel, "vaoutput_template_file")
         if not tmpl_path.exists() and not explicit_tmpl:
-            alt_tmpl = folder / f"output/{step_id}{TEMPLATE_SUFFIX}"
+            alt_tmpl = _resolve_within_folder(folder, f"output/{step_id}{TEMPLATE_SUFFIX}", "vaoutput_template_file")
             if alt_tmpl.exists():
                 tmpl_path = alt_tmpl
         if explicit_tmpl and not tmpl_path.exists():
