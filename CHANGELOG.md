@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.25.1] - 2026-12-11
+
+### Fixed
+- **GitHub Copilot can connect to the stdio server.** (#85, #86) Copilot (VS Code and the CLI) first sends a `server/discover` request from the 2026-07-28 protocol and, when that fails, falls back to the `initialize` handshake on the same connection. The MCP SDK's stdio loop locked the connection to the 2026-07-28 protocol on that first request, so it refused the `initialize` that followed with error -32022 and Copilot could not connect. The stdio server now serves only the handshake protocol, as the HTTP server already did: `server/discover` gets "method not found" (-32601), as from any server that predates 2026-07-28, and Copilot's `initialize` negotiates 2025-11-25. HTTP mode was not affected. Thanks to @svenjoel for the report and the analysis.
+
+### Added & Changed (Fork Alignment — `Aligned to mcp server v1.25.1`)
+- **Workstream 1 Hardening (`238e11c`):** Added `move_folder_member_tool` (`WRITE_TOOLS`, `IDEMPOTENT_WRITE_TOOLS`), single `perSection` multi-section SVG QA with cold-stub polling in `verify_report_rendering`, ICU folder hygiene guardrails in `add_folder_member_tool` & `audit_iot_folder_analyses`, optional `data_selection_id` on `create_iot_analysis_tool`, 5 new static CAF/VA validation rules in `caf_helpers.py`, and upgraded `sas-caf` (`v2.3.0`), `sas-va` (`v1.1.0`), and `sas-anomaly` (`v1.1.0`).
+- **Tool Surface:** **266 tools across 17 tiers (`0`–`16`: 143 in `0`–`11` + 123 in `12`–`16`)**, partitioned into **123 `READ_ONLY_TOOLS`** and **143 `WRITE_TOOLS`**, with **12 MCP Apps interactive views** and **9 domain skills**.
+
 ## [1.25.0] - 2026-12-08
 
 ### Added
