@@ -81,6 +81,11 @@ VIEWS: tuple[View, ...] = (
         tools=("query_data", "get_castable_data", "get_compute_table_data"),
     ),
     View(
+        key="va-chart",
+        title="VA chart",
+        tools=("show_report_object",),
+    ),
+    View(
         key="sas-log",
         title="SAS log",
         tools=("execute_sas_code", "get_job_log", "submit_batch_job"),

@@ -4,8 +4,8 @@ A Model Context Protocol (MCP) server for executing SAS code, training AutoML pr
 
 ## Features
 
-- 266 tools across 17 selectable tiers (143 in tiers 0–11, 123 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya, plus 9 domain skill playbooks (`knowledge/`)
-- Interactive views (MCP Apps) for data, SAS logs, glossary editing and scoring a decision in clients that render them — Claude, ChatGPT, Microsoft 365 Copilot, VS Code, Cursor
+- 267 tools across 17 selectable tiers (144 in tiers 0–11, 123 in this fork's tiers 12–16), spanning the Analytics Life Cycle on SAS Viya, plus 9 domain skill playbooks (`knowledge/`)
+- Interactive views (MCP Apps) for data, VA charts, SAS logs, glossary editing and scoring a decision in clients that render them — Claude, ChatGPT, Microsoft 365 Copilot, VS Code, Cursor
 - Prompt Templates for improving your SAS Code
 - OAuth2 authentication with PKCE flow
 - HTTP-based MCP server compatible with MCP clients
@@ -185,7 +185,7 @@ MCP_TIERS=0-3 uv run app
 
 ### Read-only mode
 
-Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 114 of the 266 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
+Set `MCP_READ_ONLY=true` to expose only tools that neither change server-side state nor cause server-side work — 115 of the 267 tools. Withheld tools are never registered, so they are absent from the client's tool list entirely: the model cannot see them, so it cannot attempt them.
 
 This is a filter over the tiers, not a tier of its own — the read/write split cuts across every tier (Tier 3 has both `get_report` and `delete_report`). The two settings compose:
 
@@ -332,6 +332,7 @@ The headings below match the numbered **tiers** above, so `MCP_TIERS` maps direc
 - **create_report**: Create a Visual Analytics report and return its id. Optionally pass an `operations` array to build the whole report in one atomic call; the result carries the created page/object names+labels and a verify hint.
 - **apply_report_operations**: The authoring workhorse — apply an ordered batch of native VA operations (`addData`, `addPage`, `addObject`, `updateObject`, `setParameterValue`, `updateData`, `changeData`, `applyDataView`) to a report. Give a page a **title** with `addPage`'s `title` field (a text band at the top of the page body — VA headers are controls-only); title every chart at add time via `options.object.title`; arrange objects with **placement** — `page`, `relativeToObject` (left/right/top/bottom for columns, rows, and grids), `container` (group into a `standardContainer`), or `report` (`new_page` creates-and-names a page inline for one-batch multi-page reports). The batch is atomic. Validates every operation, object key, and placement against the catalog first (reporting all errors at once), supports `dry_run`, handles the ETag concurrency handshake, and — with `save_as=true` plus `result_report_name`/`result_folder` — applies the batch **save-as** to a new report, leaving the source untouched. The flag alone decides the mode: without it the report is edited in place, and a name or folder given without it is refused rather than acted on. Typical loop: `describe_report_objects` → `get_castable_columns` → `apply_report_operations` → `get_report_outline` / `export_report` (png, page-by-page) to verify.
 - **get_report_outline**: Read a report's structure back — pages → objects with the handles the other tools need (object `name` for placement/`updateObject` targets, `label` for `export_report`, page `label` for page placement).
+- **show_report_object**: Show one VA report object (chart, KPI or table) inline in the chat. In MCP Apps hosts (SAS RAM chat, Claude, VS Code) the `va-chart` view draws it as an interactive chart: tooltips, a chart-type switch, a table view, "Open in VA", and clicked marks passed back to the model as context. The data is the object's own aggregated values (VA CSV export, read server-side with the caller's token), and the chart kind follows VA's definition or the shape of the data. A missing or ambiguous `report_object` returns `choose_object` with the candidates, which the view offers as buttons.
 - **copy_report**: Copy a report to a new one (optionally renaming/refoldering). Pairs with a `changeData` operation for the copy-and-replace pattern.
 - **delete_report**: Delete a report and its content.
 - **verify_report_rendering**: Render all (or selected) report sections via a single `perSection` `/reportImages/jobs` request, index each section's SVG by `sectionIndex`, and scan each SVG independently for VA error banners (`Insufficient information`, `Cannot display`, `Unable to`, `No data`, `Could not`).

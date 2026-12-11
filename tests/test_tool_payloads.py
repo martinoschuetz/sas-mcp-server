@@ -39,6 +39,7 @@ EXPECTED_TOOLS = [
     "list_reports",
     "get_report",
     "export_report",
+    "show_report_object",
     "describe_report_objects",
     "create_report",
     "apply_report_operations",

@@ -1,0 +1,424 @@
+<style>
+  /* Categorical slots in fixed order (validated default palette: adjacent
+     CVD ΔE ≥ 10 in both modes). Dark mode is its own set of steps, not a flip. */
+  :root {
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+    --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+    --grid: color-mix(in srgb, var(--line) 70%, transparent);
+  }
+  :root[data-theme="dark"] {
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  }
+  #meta { color: var(--ink-2); font-size: var(--fs-sm); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); color: var(--ink); margin: 2px 0 6px; }
+  #legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  #legend .more { color: var(--ink-2); }
+  #chart-wrap { position: relative; max-height: 640px; overflow: auto; }
+  #chart svg { display: block; overflow: visible; }
+  #chart text { fill: var(--ink-2); font-family: var(--sans); font-size: 11px; }
+  #chart .axis-line { stroke: var(--line-2); stroke-width: 1; }
+  #chart .grid-line { stroke: var(--grid); stroke-width: 1; }
+  #chart .mark { cursor: pointer; }
+  #chart .mark.dim { opacity: .35; }
+  #chart .mark.picked { stroke: var(--ink); stroke-width: 2; }
+  #chart .hit { fill: transparent; cursor: pointer; }
+  #chart .cross { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+  #chart .value-label { fill: var(--ink); font-size: 11px; }
+  #tip { position: absolute; pointer-events: none; z-index: 5; background: var(--bg); color: var(--ink); border: 1px solid var(--line-2);
+         border-radius: var(--radius); padding: 6px 8px; font-size: var(--fs-sm); box-shadow: 0 2px 8px rgba(0,0,0,.15); max-width: 280px; }
+  #tip .t { font-weight: 600; margin-bottom: 3px; }
+  #tip .r { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+  #tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  .kpi { padding: 18px 4px 8px; }
+  .kpi .v { font-size: 40px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .kpi .l { color: var(--ink-2); margin-top: 4px; }
+  .kpi .others { margin-top: 12px; display: flex; gap: 24px; flex-wrap: wrap; }
+  .kpi .others .v { font-size: 20px; }
+  .choices { display: grid; gap: 6px; margin-top: 4px; }
+  .choices button { text-align: left; }
+  .choices .k { color: var(--ink-2); font-size: var(--fs-sm); margin-left: 6px; }
+  #table-wrap { max-height: 420px; }
+</style>
+<div id="root">
+  <div class="head">
+    <div style="min-width:0">
+      <h1 id="title">VA chart</h1>
+      <div id="meta"></div>
+    </div>
+    <div class="row" id="counts"></div>
+  </div>
+  <div id="banner" class="banner" hidden></div>
+  <div class="toolbar" id="toolbar" hidden>
+    <label class="small muted">Chart <select id="kind" aria-label="Chart type">
+      <option value="bar">Bar</option><option value="hbar">Horizontal bar</option><option value="line">Line</option>
+      <option value="pie">Pie</option><option value="scatter">Scatter</option><option value="kpi">Key value</option><option value="table">Table</option>
+    </select></label>
+    <label class="small muted" id="measure-box" hidden>Measure <select id="measure" aria-label="Measure"></select></label>
+    <span class="grow"></span>
+    <button id="open" type="button" hidden title="Open this report in SAS Visual Analytics">Open in VA ↗</button>
+  </div>
+  <div id="legend" role="list"></div>
+  <div id="chart-wrap" class="fill"><div id="chart"><div class="empty">Waiting for the report object…</div></div><div id="tip" hidden></div></div>
+  <div id="foot" class="small muted" style="margin-top:6px"></div>
+</div>
+<script type="module">
+  const { el } = sas;
+  const $ = (id) => document.getElementById(id);
+  const NS = "http://www.w3.org/2000/svg";
+  const MAX_SERIES = 8, MAX_PIE = 7, MAX_BARS = 60;
+  const state = { data: null, kind: "bar", measure: null, picked: null, args: {} };
+
+  // --- small helpers ---------------------------------------------------------
+  function svg(tag, attrs, ...kids) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v != null) n.setAttribute(k, String(v));
+    for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return n;
+  }
+  const color = (i) => `var(--s${(i % MAX_SERIES) + 1})`;
+  const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  const full = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const num = (v) => (v == null || Number.isNaN(v) ? "–" : Math.abs(v) >= 10000 ? compact.format(v) : full.format(v));
+  const exact = (v) => (v == null || Number.isNaN(v) ? "–" : full.format(v));
+  const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+
+  function niceTicks(lo, hi, count = 5) {
+    if (lo === hi) { hi = lo + 1; lo = Math.min(0, lo); }
+    const raw = (hi - lo) / count, mag = 10 ** Math.floor(Math.log10(raw)), err = raw / mag;
+    const step = (err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1) * mag;
+    const start = Math.floor(lo / step) * step, end = Math.ceil(hi / step) * step, out = [];
+    for (let v = start; v <= end + step / 2; v += step) out.push(+v.toPrecision(12));
+    return out;
+  }
+
+  // --- tooltip & selection -----------------------------------------------------
+  function showTip(evt, title, rows) {
+    const tip = $("tip"), wrap = $("chart-wrap");
+    tip.replaceChildren(el("div", { class: "t" }, title),
+      ...rows.map(([name, value, c]) => el("div", { class: "r" },
+        el("span", {}, c ? el("span", { class: "sw", style: `background:${c}` }) : null, name), el("span", {}, value))));
+    tip.hidden = false;
+    const box = wrap.getBoundingClientRect();
+    let x = evt.clientX - box.left + wrap.scrollLeft + 14, y = evt.clientY - box.top + wrap.scrollTop + 12;
+    if (x + tip.offsetWidth > wrap.scrollLeft + box.width) x -= tip.offsetWidth + 28;
+    tip.style.left = `${Math.max(0, x)}px`;
+    tip.style.top = `${y}px`;
+  }
+  const hideTip = () => { $("tip").hidden = true; };
+
+  let contextTimer = null;
+  function pick(what) {
+    const same = state.picked && JSON.stringify(state.picked) === JSON.stringify(what);
+    state.picked = same ? null : what;
+    draw();
+    clearTimeout(contextTimer);
+    if (!state.picked) return;
+    contextTimer = setTimeout(() => {
+      const d = state.data, label = d?.object?.label || "the chart";
+      sas.context(`In the VA chart "${label}" (report ${d?.report_name || d?.report_id}), the user selected: ${JSON.stringify(state.picked).slice(0, 3500)}`);
+    }, 400);
+  }
+  const isPicked = (what) => state.picked && JSON.stringify(state.picked) === JSON.stringify(what);
+
+  // --- shaping the rows into series ---------------------------------------------
+  function measures() { return state.data?.chart?.measures || []; }
+  function series() {
+    const d = state.data, c = d.chart, rows = d.rows;
+    const cat = c.category;
+    const cats = [];
+    const seen = new Set();
+    for (const r of rows) { const k = cat ? String(r[cat] ?? "") : "Total"; if (!seen.has(k)) { seen.add(k); cats.push(k); } }
+    let list;
+    if (c.group) {
+      const m = state.measure || measures()[0];
+      const byGroup = new Map();
+      for (const r of rows) {
+        const g = String(r[c.group] ?? ""), k = cat ? String(r[cat] ?? "") : "Total";
+        if (!byGroup.has(g)) byGroup.set(g, new Map());
+        const cur = byGroup.get(g).get(k);
+        byGroup.get(g).set(k, (cur ?? 0) + (r[m] ?? 0));
+      }
+      list = [...byGroup].map(([name, vals]) => ({ name, values: cats.map((k) => vals.get(k) ?? null) }));
+      list.sort((a, b) => total(b) - total(a));
+    } else {
+      const ms = state.kind === "pie" || state.kind === "kpi" ? [state.measure || measures()[0]] : measures();
+      list = ms.map((m) => ({ name: m, values: cats.map((k) => { const r = rows.find((x) => (cat ? String(x[cat] ?? "") : "Total") === k); return r ? r[m] : null; }) }));
+    }
+    const hidden = Math.max(0, list.length - MAX_SERIES);
+    return { cats, list: list.slice(0, MAX_SERIES), hidden };
+  }
+  const total = (s) => s.values.reduce((a, v) => a + (v ?? 0), 0);
+
+  function legend(list, hidden) {
+    const box = $("legend");
+    box.replaceChildren();
+    if (list.length < 2) return;
+    box.append(...list.map((s, i) => el("span", { role: "listitem" }, el("span", { class: "sw", style: `background:${color(i)}` }), clip(s.name, 40))));
+    if (hidden) box.append(el("span", { class: "more" }, `+${hidden} more (see table)`));
+  }
+
+  // --- the chart forms -----------------------------------------------------------
+  function frame(width, height, m) {
+    return { W: width, H: height, m, iw: Math.max(10, width - m.l - m.r), ih: Math.max(10, height - m.t - m.b) };
+  }
+
+  function drawBars(root, width, horizontal) {
+    const { cats: allCats, list, hidden } = series();
+    const cats = allCats.slice(0, MAX_BARS);
+    legend(list, hidden);
+    const vals = list.flatMap((s) => s.values.slice(0, cats.length)).filter((v) => v != null);
+    const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+    const lo = ticks[0], hi = ticks[ticks.length - 1];
+    const longest = Math.max(...cats.map((c) => clip(c, 24).length), 1);
+    const band = horizontal ? Math.max(18, list.length * 10 + 8) : null;
+    const height = horizontal ? Math.max(220, cats.length * band + 40) : 340;
+    const f = frame(width, height, horizontal ? { t: 8, r: 16, b: 26, l: Math.min(180, longest * 6.4 + 12) } : { t: 12, r: 12, b: cats.length > 8 ? 64 : 28, l: 52 });
+    const s = svg("svg", { width: f.W, height: f.H, role: "img", "aria-label": state.data.object?.label || "Bar chart" });
+    const g = svg("g", { transform: `translate(${f.m.l},${f.m.t})` });
+    s.append(g);
+    const span = hi - lo || 1;
+    const valPos = (v) => (horizontal ? ((v - lo) / span) * f.iw : f.ih - ((v - lo) / span) * f.ih);
+    for (const t of ticks) {
+      const p = valPos(t);
+      g.append(horizontal ? svg("line", { class: "grid-line", x1: p, x2: p, y1: 0, y2: f.ih }) : svg("line", { class: "grid-line", x1: 0, x2: f.iw, y1: p, y2: p }));
+      g.append(horizontal ? svg("text", { x: p, y: f.ih + 16, "text-anchor": "middle" }, num(t)) : svg("text", { x: -6, y: p + 4, "text-anchor": "end" }, num(t)));
+    }
+    const step = (horizontal ? f.ih : f.iw) / Math.max(1, cats.length);
+    const inner = Math.max(2, step * 0.72), each = Math.max(1, (inner - 2 * (list.length - 1)) / list.length);
+    const zero = valPos(Math.max(lo, Math.min(0, hi)));
+    const every = horizontal ? 1 : Math.ceil(cats.length / Math.max(1, Math.floor(f.iw / 28)));
+    cats.forEach((c, ci) => {
+      const base = ci * step + (step - inner) / 2;
+      if (ci % every === 0) {
+        if (horizontal) g.append(svg("text", { x: -8, y: base + inner / 2 + 4, "text-anchor": "end" }, clip(c, 24)));
+        else if (cats.length > 8) g.append(svg("text", { transform: `translate(${base + inner / 2},${f.ih + 10}) rotate(-40)`, "text-anchor": "end" }, clip(c, 14)));
+        else g.append(svg("text", { x: base + inner / 2, y: f.ih + 16, "text-anchor": "middle" }, clip(c, Math.max(4, Math.floor(step / 6.5)))));
+      }
+      list.forEach((ser, si) => {
+        const v = ser.values[ci];
+        if (v == null) return;
+        const p = valPos(v), a = Math.min(p, zero), len = Math.max(1, Math.abs(p - zero));
+        const off = base + si * (each + 2);
+        const what = { [state.data.chart.category || "category"]: c, series: ser.name, value: v };
+        const attrs = horizontal ? { x: a, y: off, width: len, height: each } : { x: off, y: a, width: each, height: len };
+        const r = svg("rect", { ...attrs, rx: Math.min(4, each / 2), fill: color(si), class: `mark${isPicked(what) ? " picked" : state.picked ? " dim" : ""}` });
+        r.addEventListener("mousemove", (e) => showTip(e, c, list.length > 1 ? list.map((x, i) => [x.name, exact(x.values[ci]), color(i)]) : [[ser.name, exact(v)]]));
+        r.addEventListener("mouseleave", hideTip);
+        r.addEventListener("click", () => pick(what));
+        g.append(r);
+      });
+    });
+    g.append(horizontal ? svg("line", { class: "axis-line", x1: zero, x2: zero, y1: 0, y2: f.ih }) : svg("line", { class: "axis-line", x1: 0, x2: f.iw, y1: zero, y2: zero }));
+    root.append(s);
+    if (allCats.length > cats.length) $("foot").textContent = `Showing the first ${cats.length} of ${allCats.length} categories; the table view has all of them.`;
+  }
+
+  function drawLine(root, width) {
+    const { cats, list, hidden } = series();
+    legend(list, hidden);
+    const vals = list.flatMap((s) => s.values).filter((v) => v != null);
+    const ticks = niceTicks(Math.min(...vals), Math.max(...vals));
+    const lo = ticks[0], hi = ticks[ticks.length - 1], span = hi - lo || 1;
+    const f = frame(width, 320, { t: 12, r: 16, b: 28, l: 52 });
+    const s = svg("svg", { width: f.W, height: f.H, role: "img", "aria-label": state.data.object?.label || "Line chart" });
+    const g = svg("g", { transform: `translate(${f.m.l},${f.m.t})` });
+    s.append(g);
+    const x = (i) => (cats.length < 2 ? f.iw / 2 : (i / (cats.length - 1)) * f.iw);
+    const y = (v) => f.ih - ((v - lo) / span) * f.ih;
+    for (const t of ticks) { g.append(svg("line", { class: "grid-line", x1: 0, x2: f.iw, y1: y(t), y2: y(t) }), svg("text", { x: -6, y: y(t) + 4, "text-anchor": "end" }, num(t))); }
+    const every = Math.ceil(cats.length / Math.max(1, Math.floor(f.iw / 70)));
+    cats.forEach((c, i) => { if (i % every === 0) g.append(svg("text", { x: x(i), y: f.ih + 16, "text-anchor": "middle" }, clip(c, 12))); });
+    g.append(svg("line", { class: "axis-line", x1: 0, x2: f.iw, y1: f.ih, y2: f.ih }));
+    list.forEach((ser, si) => {
+      let d = "", pen = false;
+      ser.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i)},${y(v)}`; pen = true; });
+      g.append(svg("path", { d, fill: "none", stroke: color(si), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+      if (cats.length <= 40) ser.values.forEach((v, i) => { if (v != null) g.append(svg("circle", { cx: x(i), cy: y(v), r: 3, fill: color(si), stroke: "var(--bg)", "stroke-width": 1.5, "pointer-events": "none" })); });
+    });
+    const cross = svg("line", { class: "cross", y1: 0, y2: f.ih, visibility: "hidden" });
+    g.append(cross);
+    const hit = svg("rect", { class: "hit", x: 0, y: 0, width: f.iw, height: f.ih });
+    const nearest = (e) => { const px = e.clientX - hit.getBoundingClientRect().left; return Math.max(0, Math.min(cats.length - 1, Math.round(cats.length < 2 ? 0 : (px / f.iw) * (cats.length - 1)))); };
+    hit.addEventListener("mousemove", (e) => {
+      const i = nearest(e);
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+      showTip(e, cats[i], list.map((ser, si) => [ser.name, exact(ser.values[i]), list.length > 1 ? color(si) : null]));
+    });
+    hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+    hit.addEventListener("click", (e) => { const i = nearest(e); pick({ [state.data.chart.category || "x"]: cats[i], values: Object.fromEntries(list.map((s) => [s.name, s.values[i]])) }); });
+    g.append(hit);
+    root.append(s);
+  }
+
+  function drawPie(root, width) {
+    const { cats, list } = series();
+    const ser = list[0];
+    let slices = cats.map((c, i) => ({ name: c, v: ser.values[i] ?? 0 })).filter((s) => s.v > 0).sort((a, b) => b.v - a.v);
+    if (slices.length > MAX_PIE) {
+      const rest = slices.slice(MAX_PIE - 1).reduce((a, s) => a + s.v, 0);
+      slices = [...slices.slice(0, MAX_PIE - 1), { name: "Other", v: rest, other: true }];
+    }
+    legend(slices.map((s) => ({ name: s.name })), 0);
+    const sum = slices.reduce((a, s) => a + s.v, 0) || 1;
+    const size = Math.min(width, 320), r = size / 2 - 8, inner = r * 0.58;
+    const s = svg("svg", { width: size, height: size, role: "img", "aria-label": state.data.object?.label || "Pie chart" });
+    const g = svg("g", { transform: `translate(${size / 2},${size / 2})` });
+    s.append(g);
+    let a0 = -Math.PI / 2;
+    slices.forEach((sl, i) => {
+      const a1 = a0 + (sl.v / sum) * Math.PI * 2, large = a1 - a0 > Math.PI ? 1 : 0;
+      const p = (rad, ang) => `${rad * Math.cos(ang)},${rad * Math.sin(ang)}`;
+      const d = slices.length === 1
+        ? `M${-r},0A${r},${r} 0 1 1 ${r},0A${r},${r} 0 1 1 ${-r},0M${-inner},0A${inner},${inner} 0 1 0 ${inner},0A${inner},${inner} 0 1 0 ${-inner},0Z`
+        : `M${p(r, a0)}A${r},${r} 0 ${large} 1 ${p(r, a1)}L${p(inner, a1)}A${inner},${inner} 0 ${large} 0 ${p(inner, a0)}Z`;
+      const what = { [state.data.chart.category || "category"]: sl.name, [ser.name]: sl.v };
+      const path = svg("path", { d, fill: color(i), stroke: "var(--bg)", "stroke-width": 2, class: `mark${isPicked(what) ? " picked" : state.picked ? " dim" : ""}` });
+      path.addEventListener("mousemove", (e) => showTip(e, sl.name, [[ser.name, exact(sl.v)], ["Share", `${full.format((sl.v / sum) * 100)} %`]]));
+      path.addEventListener("mouseleave", hideTip);
+      if (!sl.other) path.addEventListener("click", () => pick(what));
+      g.append(path);
+      a0 = a1;
+    });
+    g.append(svg("text", { "text-anchor": "middle", y: 4, class: "value-label", "font-size": 14 }, num(sum)));
+    root.append(s);
+  }
+
+  function drawScatter(root, width) {
+    const d = state.data, [mx, my] = measures(), cat = d.chart.category;
+    legend([], 0);
+    const pts = d.rows.filter((r) => r[mx] != null && r[my] != null);
+    const xt = niceTicks(Math.min(...pts.map((r) => r[mx])), Math.max(...pts.map((r) => r[mx])));
+    const yt = niceTicks(Math.min(...pts.map((r) => r[my])), Math.max(...pts.map((r) => r[my])));
+    const f = frame(width, 340, { t: 12, r: 16, b: 40, l: 56 });
+    const s = svg("svg", { width: f.W, height: f.H, role: "img", "aria-label": d.object?.label || "Scatter plot" });
+    const g = svg("g", { transform: `translate(${f.m.l},${f.m.t})` });
+    s.append(g);
+    const x = (v) => ((v - xt[0]) / (xt.at(-1) - xt[0] || 1)) * f.iw, y = (v) => f.ih - ((v - yt[0]) / (yt.at(-1) - yt[0] || 1)) * f.ih;
+    for (const t of yt) g.append(svg("line", { class: "grid-line", x1: 0, x2: f.iw, y1: y(t), y2: y(t) }), svg("text", { x: -6, y: y(t) + 4, "text-anchor": "end" }, num(t)));
+    for (const t of xt) g.append(svg("text", { x: x(t), y: f.ih + 16, "text-anchor": "middle" }, num(t)));
+    g.append(svg("line", { class: "axis-line", x1: 0, x2: f.iw, y1: f.ih, y2: f.ih }));
+    g.append(svg("text", { x: f.iw / 2, y: f.ih + 34, "text-anchor": "middle" }, mx), svg("text", { x: 0, y: -2, "text-anchor": "start" }, my));
+    pts.forEach((r) => {
+      const what = { ...(cat ? { [cat]: r[cat] } : {}), [mx]: r[mx], [my]: r[my] };
+      const c = svg("circle", { cx: x(r[mx]), cy: y(r[my]), r: 5, fill: color(0), "fill-opacity": 0.75, stroke: "var(--bg)", "stroke-width": 1.5, class: `mark${isPicked(what) ? " picked" : state.picked ? " dim" : ""}` });
+      c.addEventListener("mousemove", (e) => showTip(e, cat ? String(r[cat]) : "Point", [[mx, exact(r[mx])], [my, exact(r[my])]]));
+      c.addEventListener("mouseleave", hideTip);
+      c.addEventListener("click", () => pick(what));
+      g.append(c);
+    });
+    root.append(s);
+  }
+
+  function drawKpi(root) {
+    const d = state.data, ms = measures(), r = d.rows[0] || {};
+    legend([], 0);
+    const main = state.measure || ms[0];
+    root.append(el("div", { class: "kpi" },
+      el("div", { class: "v" }, exact(r[main])), el("div", { class: "l" }, main),
+      ms.length > 1 ? el("div", { class: "others" }, ...ms.filter((m) => m !== main).map((m) => el("div", {}, el("div", { class: "v" }, exact(r[m])), el("div", { class: "l" }, m)))) : null));
+  }
+
+  function drawTable(root) {
+    const d = state.data, types = d.chart?.column_types || {};
+    legend([], 0);
+    const wrap = el("div", { id: "table-wrap", class: "scroll" });
+    wrap.append(el("table", { class: "grid" },
+      el("thead", {}, el("tr", {}, ...d.columns.map((c) => el("th", { class: types[c] === "measure" ? "num" : "" }, c)))),
+      el("tbody", {}, ...d.rows.map((r) => el("tr", {}, ...d.columns.map((c) => el("td", { class: types[c] === "measure" ? "num" : "" }, types[c] === "measure" ? exact(r[c]) : String(r[c] ?? ""))))))));
+    root.append(wrap);
+  }
+
+  function drawChoices(root, d) {
+    legend([], 0);
+    const list = el("div", { class: "choices" });
+    for (const o of d.objects || []) {
+      list.append(el("button", {
+        type: "button",
+        onclick: async () => {
+          sas.busy(true);
+          try { render(await sas.call(sas.tool, { ...state.args, report_object: o.name })); }
+          catch (err) { sas.busy(false); sas.banner(`Could not load that object: ${sas.errorText(err)}`, "bad"); }
+        },
+      }, o.label || o.name, el("span", { class: "k" }, [o.type, o.page].filter(Boolean).join(" · "))));
+    }
+    root.append(list.childElementCount ? list : el("div", { class: "empty" }, "This report has no objects with data."));
+  }
+
+  // --- render --------------------------------------------------------------------
+  function usable(kind) {
+    const ms = measures(), c = state.data?.chart;
+    if (kind === "table") return true;
+    if (!ms.length) return false;
+    if (kind === "scatter") return ms.length >= 2;
+    if (kind === "pie") return Boolean(c?.category);
+    return true;
+  }
+
+  function draw() {
+    const root = $("chart"), d = state.data;
+    root.replaceChildren();
+    hideTip();
+    $("foot").textContent = "";
+    if (!d) return;
+    if (d.status === "choose_object") return drawChoices(root, d);
+    if (d.status !== "ok") return;
+    if (!d.rows.length) { legend([], 0); root.append(el("div", { class: "empty" }, "The object returned no data.")); return; }
+    const kind = usable(state.kind) ? state.kind : "table";
+    const multi = (d.chart.group || kind === "pie" || kind === "kpi") && measures().length > 1;
+    $("measure-box").hidden = !multi;
+    const width = Math.max(260, $("chart-wrap").clientWidth - 4);
+    ({ bar: () => drawBars(root, width, false), hbar: () => drawBars(root, width, true), line: () => drawLine(root, width),
+       pie: () => drawPie(root, width), scatter: () => drawScatter(root, width), kpi: () => drawKpi(root), table: () => drawTable(root) }[kind] || (() => drawTable(root)))();
+    if (d.truncated) $("foot").textContent = `${$("foot").textContent} Showing ${sas.fmt.int(d.row_count)} of ${sas.fmt.int(d.total_rows)} rows.`.trim();
+  }
+
+  function render(data) {
+    sas.busy(false);
+    state.data = data;
+    state.picked = null;
+    const ok = data && typeof data === "object" && data.status === "ok";
+    const obj = data?.object || {};
+    $("title").textContent = obj.label || (data?.status === "choose_object" ? "Choose a report object" : "VA chart");
+    const meta = [data?.report_name, obj.page, data?.va_kind ? `VA ${data.va_kind}` : null].filter(Boolean).join(" · ");
+    $("meta").textContent = meta; $("meta").title = meta;
+    $("toolbar").hidden = !(ok || data?.open_url);
+    $("kind").parentElement.hidden = !ok;
+    if (data?.open_url && sas.canOpenLinks) { $("open").hidden = false; $("open").onclick = () => sas.openLink(data.open_url); }
+    else $("open").hidden = true;
+    if (!data || typeof data !== "object") sas.banner(typeof data === "string" ? data : "The tool returned nothing.", "bad");
+    else if (data.status === "choose_object") sas.banner(data.message || "Choose an object.", "warn");
+    else if (!ok) sas.banner(data.message || `The tool reported ${data.status}.`, "bad");
+    else sas.banner("");
+    $("counts").replaceChildren(...(ok ? [
+      el("span", { class: "pill" }, `${sas.fmt.int(data.row_count)} ${data.row_count === 1 ? "row" : "rows"}`),
+      data.truncated ? el("span", { class: "pill info" }, "truncated") : null,
+    ] : []).filter(Boolean));
+    if (ok) {
+      state.kind = data.chart.kind;
+      $("kind").value = state.kind;
+      for (const o of $("kind").options) o.disabled = !usable(o.value);
+      const ms = measures();
+      state.measure = ms[0] || null;
+      $("measure").replaceChildren(...ms.map((m) => el("option", {}, m)));
+    }
+    draw();
+  }
+
+  $("kind").addEventListener("change", (e) => { state.kind = e.target.value; state.picked = null; draw(); });
+  $("measure").addEventListener("change", (e) => { state.measure = e.target.value; state.picked = null; draw(); });
+  // Redraw on width changes only: a redraw changes the height, and reacting to
+  // that would loop.
+  let resizeTimer = null, lastWidth = 0;
+  new ResizeObserver(([entry]) => {
+    const w = Math.round(entry.contentRect.width);
+    if (w === lastWidth) return;
+    lastWidth = w;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(draw, 120);
+  }).observe($("chart-wrap"));
+  sas.onTheme(() => draw());
+  sas.onDisplay(() => draw());
+  sas.onInput((args) => { state.args = { ...args }; });
+  sas.onResult((data) => render(data));
+</script>
