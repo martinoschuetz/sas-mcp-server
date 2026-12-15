@@ -1,6 +1,6 @@
 # Cross-Agent Handoff & Live State Ledger (`_docs/HANDOFF.md`)
 
-**Last Updated:** 2026-12-15 — **MERGED `feat/show-chart-data` (`show_chart_data` INLINE CHARTS IN `va-chart` VIEW) + `mcp-apps` + SECURITY HARDENED `v1.25.1` (`268` TOOLS = `116` READ-ONLY + `152` WRITE ACROSS `17` TIERS `0`–`16`, `14` MCP APPS INTERACTIVE VIEWS, `9` DOMAIN SKILLS [`sas-caf v2.3.0`, `sas-va v1.1.0`, `sas-anomaly v1.1.0`], `1,861` UNIT TESTS PASS AT `93.19%` COVERAGE, `0` PYRIGHT/RUFF ERRORS, AND `sasram.azurecr.io/sas-mcp-server-msz:v1.25.1` REBUILT & PUSHED).**
+**Last Updated:** 2026-12-15 — **`v1.25.2` (`268` TOOLS = `116` READ-ONLY + `152` WRITE ACROSS `17` TIERS `0`–`16`, `14` MCP APPS INTERACTIVE VIEWS WITH DUAL-AXIS PARETO `bar_line`, CONFIDENCE/CONTROL BAND SHADING & REFERENCE LINES, `MCP_RELOAD=false` PRODUCTION STARTUP, `9` DOMAIN SKILLS [`sas-caf v2.3.0`, `sas-va v1.1.0`, `sas-anomaly v1.1.0`], SECURITY HARDENED, LIVE ON SAS RAM `v19` / `:v1.25.2`).**
 
 **Last Active Agent Platform:** Google Gemini / Antigravity (2026-12-11)
 **Next Agent Platform:** Claude Code **or** Google Gemini / Antigravity (interchangeable)
@@ -15,7 +15,7 @@
 
 ### 1.1 Git, Versioning & Tool Counts
 - **Repository:** `C:\Git\sas-mcp-server` (`origin`: `https://github.com/martinoschuetz/sas-mcp-server.git`, branch `main`; `david` / `upstream-local`: `C:\Git\David\sas-mcp-server`, merged through tag **`v1.25.1`** / commit `73029e1`).
-- **Package Version (`pyproject.toml`):** **`1.25.1`** (`sasram.azurecr.io/sas-mcp-server-msz:v1.25.1`, `268` tools: `116` read-only + `152` write).
+- **Package Version (`pyproject.toml`):** **`1.25.2`** (`sasram.azurecr.io/sas-mcp-server-msz:v1.25.2`, `268` tools: `116` read-only + `152` write).
 - **Registered Tool Surface (`src/sas_mcp_server/tools/` & `_access.py`):**
   - **Total Registered Tools:** **`268`** across **`17` selectable tiers (`0`–`16`)**
     - **Tiers `0`–`11` (`sassoftware/sas-mcp-server` Core `v1.25.1` + Tier 3 VA QA & `va-chart` Extensions):** **`145` tools** (`70` read-only + `75` write; added `show_report_object` [inline VA chart + `va-chart` MCP Apps view], `show_chart_data` [inline caller-supplied rows in `va-chart` view], `verify_report_rendering` [single `perSection` `/reportImages/jobs` multi-section SVG scan], `get_report_xml`, `put_report_xml`) + **`9` Core Prompt Templates** (`12` total with solution prompts) + **`14` MCP Apps interactive HTML views** (`query_data`, `get_castable_data`, `get_compute_table_data`, `show_report_object`, `show_chart_data`, `execute_sas_code`, `get_job_log`, `submit_batch_job`, `get_glossary_term_type`, `get_glossary_term`, `list_glossary_terms`, `import_glossary_terms`, `get_mas_module_step_signature`, `score_data`).
@@ -56,7 +56,7 @@ python scripts/install_agent_skills.py
 
 | Workstream | Local Path | Current State (2026-11-25) |
 | :--- | :--- | :--- |
-| **1. Core Viya MCP Server & Skills** | `C:\Git\sas-mcp-server` | **`v1.25.1`** (`268` tools = `116` read + `152` write, `14` MCP Apps views, `9` skills, security hardened), `sasram.azurecr.io/sas-mcp-server-msz:v1.25.1`. |
+| **1. Core Viya MCP Server & Skills** | `C:\Git\sas-mcp-server` | **`v1.25.2`** (`268` tools = `116` read + `152` write, `14` MCP Apps views incl. `bar_line` Pareto + bands + ref lines, `MCP_RELOAD=false`, `9` skills, security hardened), `sasram.azurecr.io/sas-mcp-server-msz:v1.25.2`. |
 | **2a. Headless SAS RAM MCP Server** | `C:\Git\Manfred\ram-mcp-server` (branch `germsz`) | `63` tools on `:8135`, Keycloak `offline_access` + 30-day keepalive, `run-evals.mjs`. |
 | **2b. Production FQA Agent on RAM** | `C:\Git\Manfred\FQA` (branch `germsz`) | Champion `fqa-2h-msz` running Template **`v41`** (`3g-msz`, `fqa-agent==2.23.0`), `47` intents, `73` governed tools (`33` read + `40` write), `565` unit tests, `4.8/5.0` SME Certification. |
 | **3. AIoT Custom Analysis Factory (CAF)** | `C:\Git\martinoschuetz\AIoT\custom_analysis` | **`18` live single-folder CAFs** (`0` SAS errors): **`12` `ASSET` Anomaly CAFs** + **`6` `PRODUCT` FQA CAFs**. |
@@ -115,12 +115,18 @@ python scripts/install_agent_skills.py
 
 10. **Merged `origin/feat/show-chart-data` (`show_chart_data` Inline Charts, `2026-12-15`):**
     - Integrated `3d633e3` (`show_chart_data` Tier 3 read-only tool, `report_chart_helpers.execute_inline`, `va-chart` view binding in `ui/__init__.py`, and inline chart unit tests + new end-to-end FastMCP coercion/view/validation tests in `tests/test_report_chart_helpers.py`).
-    - Rebuilt `examples/config-builder.html`, synced docs/handoff (`268` tools = `116` read-only + `152` write, `14` MCP Apps views), passed **`1,861` unit tests (`4` skipped) at `93.19%` coverage** + `node --test tests/test_job_view.mjs` + `0` ruff/pyright errors, and rebuilt & pushed `sasram.azurecr.io/sas-mcp-server-msz:v1.25.1`.
+    - Rebuilt `examples/config-builder.html`, synced docs/handoff (`268` tools = `116` read-only + `152` write, `14` MCP Apps views), passed **`1,861` unit tests (`4` skipped) at `93.19%` coverage** + `node --test tests/test_job_view.mjs` + `0` ruff/pyright errors, and rolled out `sasram.azurecr.io/sas-mcp-server-msz:v1.25.2` to SAS RAM Template `v19` (hardened with secret `MCP_SIGNING_KEY` and `ALLOW_LOCAL_FILE_UPLOAD=false`) + wired `show_chart_data` onto FQA Champion `fqa-va2-msz-dev` (`v76`).
+
+11. **Release `v1.25.2` — Richer `va-chart` (`bar_line` Pareto + Bands + Ref Lines) & `MCP_RELOAD=false` (`2026-12-15`):**
+    - Gated Uvicorn `WatchFiles` auto-reloader behind `MCP_RELOAD` (default `false`) in `config.py`, `main.py`, `settings_catalog.py`, and `.env.sample` to eliminate dual-process container startup overhead.
+    - Extended `report_chart_helpers.py`, `tools/reports.py` (`show_chart_data`), and `ui/views/va-chart.html` with dual-axis `bar_line` (Pareto bars + right-axis cumulative % line), gap-safe `band_lower`/`band_upper` confidence/control shading, and `reference_lines` (`left`/`right` axis, `solid`/`dashed`/`dotted`), with full unit/FastMCP tests and JS syntax verification.
+    - Bumped `pyproject.toml` to `1.25.2`, refreshed `uv.lock`, regenerated `examples/config-builder.html`, and updated `CHANGELOG.md` + `_docs/HANDOFF.md`.
 
 ---
 
 ## 5. Next Actionable Steps
 
-1. **Point SAS RAM Container Template to `:v1.25.1`:** Update container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` on SAS RAM (`ram-mcp-server` / `Manfred/FQA`) to `sasram.azurecr.io/sas-mcp-server-msz:v1.25.1` so the next `sas-mcp-server-msz` pod restart pulls `:v1.25.1`.
-2. **Bind Local Stdio Login to Endpoint (`v1.21.0`):** Optionally run `uv run sas-mcp-login --endpoint https://iot.viya-azure-gpu.unx.sas.com --name iot` to replace the untagged legacy `Default` block in `~/.sas-mcp-server/credentials.json` with an endpoint-scoped block.
-3. **Monthly OpenAPI Refresh (`2026.11`):** Run `python scripts/download_specs.py --force` to pull SAS Viya Stable `2026.11` internal/solution specs into `docs/APIs/`.
+1. **Rebuild & Roll Out `:v1.25.2` (or `:v1.25.3`) Image When Docker Desktop Is Running:** Rebuild `sasram.azurecr.io/sas-mcp-server-msz` from `v1.25.2` so the live RAM pod picks up `MCP_RELOAD=false` (single-process startup) and the new `bar_line` / band / reference-line `va-chart.html` features.
+2. **Prune Stale Pre-Scrubbed Remote Branches:** Delete `origin/mcp-apps` and `origin/feat/show-chart-data` (both already cherry-picked onto `main`).
+3. **Bind Local Stdio Login to Endpoint (`v1.21.0`):** Optionally run `uv run sas-mcp-login --endpoint https://iot.viya-azure-gpu.unx.sas.com --name iot` to replace the untagged legacy `Default` block in `~/.sas-mcp-server/credentials.json` with an endpoint-scoped block.
+4. **Monthly OpenAPI Refresh (`2026.11`):** Run `python scripts/download_specs.py --force` to pull SAS Viya Stable `2026.11` internal/solution specs into `docs/APIs/`.

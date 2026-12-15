@@ -508,3 +508,199 @@ async def test_show_chart_data_mcp_tool_end_to_end_and_view_binding():
             )
         ).data
         assert bad["status"] == "invalid_request"
+
+
+# --- bar_line (Pareto), confidence/control bands, reference lines & reload config ---
+
+
+def test_va_kind_recognizes_pareto_and_dual_axis_bar_line():
+    assert rc.va_kind({"@element": "Graph", "graphType": "pareto"}) == "bar_line"
+    assert rc.va_kind({"@element": "Graph", "templateType": "dualAxisBarLine"}) == "bar_line"
+    assert rc.va_kind({"@element": "Graph"}, label="Pareto - Primary Labor Code") == "bar_line"
+
+
+def test_build_chart_bar_line_requires_two_measures_on_hint():
+    chart_two = rc.build_chart(
+        ["Part", "Claims", "Cumulative %"],
+        [["Pump", "40", "66.7%"], ["Valve", "20", "100%"]],
+        hint="bar_line",
+        requested=None,
+    )
+    assert chart_two["kind"] == "bar_line"
+    assert chart_two["kind_source"] == "va"
+
+    chart_one = rc.build_chart(
+        ["Part", "Claims"],
+        [["Pump", "40"], ["Valve", "20"]],
+        hint="bar_line",
+        requested=None,
+    )
+    assert chart_one["kind"] == "bar"
+    assert chart_one["kind_source"] == "inferred"
+
+
+def test_inline_bar_line_pareto_and_right_axis_reference_line():
+    res = rc.execute_inline(
+        title="Primary Labor Code Pareto",
+        kind="bar_line",
+        category="Labor Code",
+        measures=["Claims", "Cumulative %"],
+        rows=[
+            {"Labor Code": "9-040", "Claims": 335, "Cumulative %": "55.8%"},
+            {"Labor Code": "2-020", "Claims": 165, "Cumulative %": "83.3%"},
+            {"Labor Code": "1-005", "Claims": 100, "Cumulative %": "100%"},
+        ],
+        reference_lines=[{"value": 80, "label": "80% Pareto", "style": "dashed", "axis": "right"}],
+    )
+    assert res["status"] == "ok"
+    assert res["chart"]["kind"] == "bar_line"
+    assert res["chart"]["measures"] == ["Claims", "Cumulative %"]
+    assert res["chart"]["reference_lines"] == [
+        {"value": 80.0, "label": "80% Pareto", "style": "dashed", "axis": "right"}
+    ]
+    assert res["rows"][0]["Cumulative %"] == 55.8
+
+    too_few = rc.execute_inline(
+        title="Bad Pareto",
+        kind="bar_line",
+        category="Labor Code",
+        measures=["Claims"],
+        rows=[{"Labor Code": "9-040", "Claims": 335}],
+    )
+    assert too_few["status"] == "invalid_request"
+    assert "bar_line" in too_few["message"]
+
+
+def test_inline_line_with_confidence_band_and_reference_lines():
+    res = rc.execute_inline(
+        title="Event Forecast (95% CI)",
+        kind="line",
+        category="Month",
+        measures=["Forecast"],
+        band_lower="Lower 95%",
+        band_upper="Upper 95%",
+        reference_lines=[
+            {"value": 120, "label": "UCL (+2σ)", "style": "dashed"},
+            {"value": 60, "label": "CL", "style": "solid"},
+        ],
+        rows=[
+            {"Month": "2026-01", "Forecast": 80, "Lower 95%": "65.5", "Upper 95%": "94.5"},
+            {"Month": "2026-02", "Forecast": 95, "Lower 95%": 78, "Upper 95%": 112},
+        ],
+    )
+    assert res["status"] == "ok"
+    assert res["chart"]["band"] == {"lower": "Lower 95%", "upper": "Upper 95%"}
+    assert res["chart"]["column_types"]["Lower 95%"] == "measure"
+    assert res["chart"]["column_types"]["Upper 95%"] == "measure"
+    assert res["rows"][0]["Lower 95%"] == 65.5
+    assert res["rows"][0]["Upper 95%"] == 94.5
+    assert len(res["chart"]["reference_lines"]) == 2
+
+
+def test_inline_band_and_reference_line_validation_errors():
+    base_rows = [{"Month": "2026-01", "Val": 10, "Lo": 5, "Hi": 15}]
+    res1 = rc.execute_inline(
+        title="Half band", kind="line", category="Month", measures=["Val"], rows=base_rows, band_lower="Lo"
+    )
+    assert res1["status"] == "invalid_request"
+    assert "both be set" in res1["message"]
+
+    res2 = rc.execute_inline(
+        title="Missing band",
+        kind="line",
+        category="Month",
+        measures=["Val"],
+        rows=base_rows,
+        band_lower="Lo",
+        band_upper="Nope",
+    )
+    assert res2["status"] == "invalid_request"
+    assert "Nope" in res2["message"]
+
+    for bad_refs, needle in [
+        ([{"value": "abc"}], "finite number"),
+        ([{"value": float("nan")}], "finite number"),
+        ([{"value": True}], "finite number"),
+        ([{"value": 10, "style": "wavy"}], "style"),
+        ([{"value": 10, "axis": "top"}], "axis"),
+        ([{"value": i} for i in range(rc.MAX_REFERENCE_LINES + 1)], "at most"),
+    ]:
+        err = rc.execute_inline(
+            title="Bad refs",
+            kind="line",
+            category="Month",
+            measures=["Val"],
+            rows=base_rows,
+            reference_lines=bad_refs,
+        )
+        assert err["status"] == "invalid_request", f"expected error for {bad_refs}"
+        assert needle in err["message"]
+
+
+async def test_show_chart_data_tool_bar_line_band_and_ref_coercion():
+    from fastmcp import Client, FastMCP
+
+    from sas_mcp_server import tools
+
+    mcp = FastMCP("show-chart-data-rich-test")
+
+    async def get_token(ctx):
+        return "tok"
+
+    tools.register_tools(mcp, get_token, tiers="3", read_only=True, apps=True)
+    async with Client(mcp) as client:
+        res = (
+            await client.call_tool(
+                "show_chart_data",
+                {
+                    "title": "Control Trend",
+                    "kind": "line",
+                    "category": "Month",
+                    "measures": ["Rate"],
+                    "band_lower": "LCL",
+                    "band_upper": "UCL",
+                    "reference_lines": '[{"value": 1.5, "label": "CL", "style": "solid"}]',
+                    "rows": [
+                        {"Month": "2026-01", "Rate": 1.4, "LCL": 0.9, "UCL": 2.1},
+                        {"Month": "2026-02", "Rate": 2.3, "LCL": 0.9, "UCL": 2.1},
+                    ],
+                },
+            )
+        ).data
+        assert res["status"] == "ok"
+        assert res["chart"]["band"] == {"lower": "LCL", "upper": "UCL"}
+        assert res["chart"]["reference_lines"] == [{"value": 1.5, "label": "CL", "style": "solid", "axis": "left"}]
+
+
+def test_va_chart_html_contains_bar_line_band_and_ref_support():
+    from pathlib import Path
+
+    view_path = Path(__file__).resolve().parents[1] / "src" / "sas_mcp_server" / "ui" / "views" / "va-chart.html"
+    html = view_path.read_text(encoding="utf-8")
+    assert '<option value="bar_line">' in html
+    assert "function drawBarLine(" in html
+    assert "function drawRefLines(" in html
+    assert "band-fill" in html
+
+
+def test_main_uses_mcp_reload_default_false(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from sas_mcp_server import config
+    from sas_mcp_server import main as app_main
+
+    assert config.MCP_RELOAD is False
+    run_mock = MagicMock()
+    monkeypatch.setattr(app_main.uvicorn, "run", run_mock)
+    monkeypatch.setattr(app_main, "MCP_RELOAD", False)
+    app_main.main()
+    run_mock.assert_called_once_with(
+        "sas_mcp_server.mcp_server:app", host="0.0.0.0", port=app_main.HOST_PORT, reload=False
+    )
+
+    run_mock.reset_mock()
+    monkeypatch.setattr(app_main, "MCP_RELOAD", True)
+    app_main.main()
+    run_mock.assert_called_once_with(
+        "sas_mcp_server.mcp_server:app", host="0.0.0.0", port=app_main.HOST_PORT, reload=True
+    )

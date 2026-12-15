@@ -124,6 +124,9 @@ if not SSL_VERIFY:
 VIYA_ENDPOINT = os.getenv("VIYA_ENDPOINT", "").rstrip("/")
 CLIENT_ID = os.getenv("CLIENT_ID", "sas-mcp")
 HOST_PORT = int(os.getenv("HOST_PORT", "8134"))
+# Auto-reload HTTP server on source changes (local dev only; default off so
+# production containers run a single Uvicorn worker without WatchFiles overhead).
+MCP_RELOAD = env_bool("MCP_RELOAD", False)
 MCP_SIGNING_KEY = os.getenv("MCP_SIGNING_KEY", "default")
 CONTEXT_NAME = os.getenv("COMPUTE_CONTEXT_NAME", "SAS Job Execution compute context")
 # Name advertised to MCP clients as serverInfo.name during the initialize

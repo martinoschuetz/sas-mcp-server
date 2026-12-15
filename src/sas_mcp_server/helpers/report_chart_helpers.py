@@ -38,10 +38,13 @@ from sas_mcp_server.helpers.report_authoring_registry import CONTENT_ACCEPT, CON
 from sas_mcp_server.viya_client import url_path_segment
 
 #: Chart kinds the view draws. ``table`` is the fallback for anything else.
-CHART_KINDS: tuple[str, ...] = ("bar", "hbar", "line", "pie", "scatter", "kpi", "table")
+CHART_KINDS: tuple[str, ...] = ("bar", "hbar", "bar_line", "line", "pie", "scatter", "kpi", "table")
 
 DEFAULT_MAX_ROWS = 300
 MAX_ROWS_LIMIT = 5000
+MAX_REFERENCE_LINES = 6
+_REF_STYLES: tuple[str, ...] = ("solid", "dashed", "dotted")
+_REF_AXES: tuple[str, ...] = ("left", "right")
 
 # VA element types that carry no data, so there is nothing to chart.
 _NON_DATA_ELEMENTS = {"Text", "Image", "Container", "Visual", "Section", "WebContent", "Prompt", "Button"}
@@ -49,6 +52,11 @@ _NON_DATA_ELEMENTS = {"Text", "Image", "Container", "Visual", "Section", "WebCon
 # Words in a VA element (its graph type, editor properties or label) that name
 # a chart kind. The first match wins, so the more specific words come first.
 _KIND_WORDS: tuple[tuple[str, str], ...] = (
+    ("pareto", "bar_line"),
+    ("barline", "bar_line"),
+    ("bar line", "bar_line"),
+    ("dualaxis", "bar_line"),
+    ("dual axis", "bar_line"),
     ("horizontalbar", "hbar"),
     ("scatter", "scatter"),
     ("bubble", "scatter"),
@@ -292,7 +300,7 @@ def build_chart(header: list[str], body: list[list[str]], *, hint: str | None, r
     # is honoured as far as possible and the view degrades to a table if not.
     if not requested and kind != "table" and not measures:
         kind, source = "table", "inferred"
-    if not requested and kind == "scatter" and len(measures) < 2:
+    if not requested and kind in ("scatter", "bar_line") and len(measures) < 2:
         kind, source = inferred, "inferred"
     return {
         "kind": kind,
@@ -448,6 +456,40 @@ def _inline_error(message: str) -> dict[str, Any]:
     return {"status": "invalid_request", "message": message}
 
 
+def _parse_reference_lines(
+    reference_lines: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    if reference_lines is None:
+        return [], None
+    if not isinstance(reference_lines, list) or not all(isinstance(r, dict) for r in reference_lines):
+        return [], "reference_lines must be an array of objects."
+    if len(reference_lines) > MAX_REFERENCE_LINES:
+        return [], f"at most {MAX_REFERENCE_LINES} reference_lines; got {len(reference_lines)}."
+    parsed: list[dict[str, Any]] = []
+    for idx, item in enumerate(reference_lines):
+        raw_val = item.get("value")
+        if isinstance(raw_val, int | float) and not isinstance(raw_val, bool):
+            val: float | None = float(raw_val)
+            if val != val or val in (float("inf"), float("-inf")):
+                val = None
+        else:
+            val = parse_number(None if raw_val is None else str(raw_val))
+        if val is None:
+            return [], f"reference_lines[{idx}].value must be a finite number."
+        style = str(item.get("style") or "dashed").strip().lower()
+        if style not in _REF_STYLES:
+            return [], f"reference_lines[{idx}].style must be one of {', '.join(_REF_STYLES)}; got '{style}'."
+        axis = str(item.get("axis") or "left").strip().lower()
+        if axis not in _REF_AXES:
+            return [], f"reference_lines[{idx}].axis must be one of {', '.join(_REF_AXES)}; got '{axis}'."
+        entry: dict[str, Any] = {"value": val, "style": style, "axis": axis}
+        lbl = _clip(item.get("label"))
+        if lbl:
+            entry["label"] = lbl
+        parsed.append(entry)
+    return parsed, None
+
+
 def execute_inline(
     *,
     title: str,
@@ -459,13 +501,17 @@ def execute_inline(
     subtitle: str | None = None,
     source: str | None = None,
     open_url: str | None = None,
+    band_lower: str | None = None,
+    band_upper: str | None = None,
+    reference_lines: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Shape data the caller already has like a ``show_report_object`` result,
     so the ``va-chart`` view draws it. Nothing is read from Viya.
 
-    Columns keep the order category, group, measures, then any other keys in
-    the order they first appear. Measures are parsed to numbers (``None`` when a
-    cell is blank or not a number); every other column is a category.
+    Columns keep the order category, group, measures, band bounds, then any
+    other keys in the order they first appear. Measures and band bounds are
+    parsed to numbers (``None`` when a cell is blank or not a number); every
+    other column is a category.
     """
     label = _clip(title)
     if not label:
@@ -481,15 +527,23 @@ def execute_inline(
         return _inline_error(f"kind '{kind}' needs at least one measure.")
     if kind == "scatter" and len(measures) < 2:
         return _inline_error("kind 'scatter' needs two measures (x, then y).")
+    if kind == "bar_line" and len(measures) < 2:
+        return _inline_error("kind 'bar_line' needs at least two measures (bar measure, then line measure).")
+    if (band_lower is None) != (band_upper is None):
+        return _inline_error("band_lower and band_upper must both be set together.")
     if open_url is not None and not re.match(r"^https?://", str(open_url)):
         return _inline_error("open_url must be an http(s) URL.")
+    parsed_refs, ref_err = _parse_reference_lines(reference_lines)
+    if ref_err is not None:
+        return _inline_error(ref_err)
 
     seen: list[str] = []
     for row in rows:
         for key in row:
             if key not in seen:
                 seen.append(str(key))
-    named = [c for c in (category, group, *measures) if c]
+    band_cols = [band_lower, band_upper] if (band_lower and band_upper) else []
+    named = [c for c in (category, group, *measures, *band_cols) if c]
     missing = [c for c in named if c not in seen]
     if missing:
         return _inline_error(f"column(s) not in any row: {', '.join(missing)}.")
@@ -497,7 +551,8 @@ def execute_inline(
     if len(columns) > INLINE_MAX_COLUMNS:
         return _inline_error(f"at most {INLINE_MAX_COLUMNS} columns; got {len(columns)}.")
 
-    types = {c: ("measure" if c in measures else "category") for c in columns}
+    numeric_cols = set(measures) | set(band_cols)
+    types = {c: ("measure" if c in numeric_cols else "category") for c in columns}
     records: list[dict[str, Any]] = []
     for row in rows:
         record: dict[str, Any] = {}
@@ -513,6 +568,19 @@ def execute_inline(
                 record[c] = "" if cell is None else str(cell)
         records.append(record)
 
+    chart_spec: dict[str, Any] = {
+        "kind": kind,
+        "kind_source": "requested",
+        "category": category,
+        "group": group if kind in ("bar", "hbar", "line") else None,
+        "measures": measures,
+        "column_types": types,
+    }
+    if band_lower and band_upper:
+        chart_spec["band"] = {"lower": band_lower, "upper": band_upper}
+    if parsed_refs:
+        chart_spec["reference_lines"] = parsed_refs
+
     return {
         "status": "ok",
         "report_id": None,
@@ -524,14 +592,7 @@ def execute_inline(
             "page": _clip(subtitle),
         },
         "va_kind": None,
-        "chart": {
-            "kind": kind,
-            "kind_source": "requested",
-            "category": category,
-            "group": group if kind in ("bar", "hbar", "line") else None,
-            "measures": measures,
-            "column_types": types,
-        },
+        "chart": chart_spec,
         "columns": columns,
         "rows": records,
         "row_count": len(records),

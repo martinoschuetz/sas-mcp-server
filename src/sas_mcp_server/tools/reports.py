@@ -412,6 +412,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         subtitle: str | None = None,
         source: str | None = None,
         open_url: str | None = None,
+        band_lower: str | None = None,
+        band_upper: str | None = None,
+        reference_lines: Annotated[list[dict[str, Any]], BeforeValidator(coerce_json_list)] | None = None,
     ) -> dict[str, Any]:
         """Show data you already have as an interactive chart in the chat, in the same view as ``show_report_object``.
 
@@ -425,14 +428,23 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         Args:
             title: Chart title.
             rows: The data, one object per row (at most 5000 rows, 12 columns).
-            kind: bar, hbar, line, pie, scatter, kpi or table.
-            measures: Numeric columns to plot, in order. ``scatter`` takes x, then y.
-                ``table`` may omit them.
+            kind: bar, hbar, bar_line (dual-axis Pareto), line, pie, scatter,
+                kpi or table.
+            measures: Numeric columns to plot, in order. ``scatter`` takes x, then y;
+                ``bar_line`` takes the left-axis bar measure first, then right-axis
+                line measure(s). ``table`` may omit them.
             category: The column along the axis (the slice name for ``pie``).
             group: A second category column that splits bar, hbar or line series.
             subtitle: A short line under the title, e.g. the population or unit.
             source: Where the data comes from, shown beside the title.
             open_url: An http(s) link offered as "Open in VA".
+            band_lower: Optional numeric column for the lower confidence/control
+                band on ``line`` charts (must be paired with ``band_upper``).
+            band_upper: Optional numeric column for the upper confidence/control
+                band on ``line`` charts (must be paired with ``band_lower``).
+            reference_lines: Optional list of up to 6 horizontal reference lines,
+                each ``{"value": number, "label": "...", "style": "dashed|solid|dotted",
+                "axis": "left|right"}`` (e.g., UCL/CL or an 80% Pareto guide).
 
         Returns the ``show_report_object`` result shape with ``status: "ok"``,
         or ``invalid_request`` with a message. When summarising, describe the
@@ -448,6 +460,9 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             subtitle=subtitle,
             source=source,
             open_url=open_url,
+            band_lower=band_lower,
+            band_upper=band_upper,
+            reference_lines=reference_lines,
         )
 
     @mcp.tool()

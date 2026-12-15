@@ -13,6 +13,8 @@
   #meta { color: var(--ink-2); font-size: var(--fs-sm); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); color: var(--ink); margin: 2px 0 6px; }
   #legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  #legend .sw-line { display: inline-block; width: 14px; height: 0; border-top: 2.5px solid currentColor; margin-right: 5px; vertical-align: 3px; }
+  #legend .sw-band { display: inline-block; width: 12px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: color-mix(in srgb, var(--s1) 24%, transparent); border: 1px dashed color-mix(in srgb, var(--s1) 60%, transparent); }
   #legend .more { color: var(--ink-2); }
   #chart-wrap { position: relative; max-height: 640px; overflow: auto; }
   #chart svg { display: block; overflow: visible; }
@@ -25,6 +27,10 @@
   #chart .hit { fill: transparent; cursor: pointer; }
   #chart .cross { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
   #chart .value-label { fill: var(--ink); font-size: 11px; }
+  #chart .band-fill { fill: color-mix(in srgb, var(--s1) 18%, transparent); pointer-events: none; }
+  #chart .band-edge { fill: none; stroke: color-mix(in srgb, var(--s1) 50%, transparent); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+  #chart .ref-line { stroke: var(--s8); stroke-width: 1.25; pointer-events: none; }
+  #chart .ref-label { fill: var(--s8); font-size: 10px; font-weight: 600; pointer-events: none; }
   #tip { position: absolute; pointer-events: none; z-index: 5; background: var(--bg); color: var(--ink); border: 1px solid var(--line-2);
          border-radius: var(--radius); padding: 6px 8px; font-size: var(--fs-sm); box-shadow: 0 2px 8px rgba(0,0,0,.15); max-width: 280px; }
   #tip .t { font-weight: 600; margin-bottom: 3px; }
@@ -51,7 +57,7 @@
   <div id="banner" class="banner" hidden></div>
   <div class="toolbar" id="toolbar" hidden>
     <label class="small muted">Chart <select id="kind" aria-label="Chart type">
-      <option value="bar">Bar</option><option value="hbar">Horizontal bar</option><option value="line">Line</option>
+      <option value="bar">Bar</option><option value="hbar">Horizontal bar</option><option value="bar_line">Bar + line (Pareto)</option><option value="line">Line</option>
       <option value="pie">Pie</option><option value="scatter">Scatter</option><option value="kpi">Key value</option><option value="table">Table</option>
     </select></label>
     <label class="small muted" id="measure-box" hidden>Measure <select id="measure" aria-label="Measure"></select></label>
@@ -150,12 +156,43 @@
   }
   const total = (s) => s.values.reduce((a, v) => a + (v ?? 0), 0);
 
-  function legend(list, hidden) {
+  function legend(list, hidden, extra = []) {
     const box = $("legend");
     box.replaceChildren();
-    if (list.length < 2) return;
-    box.append(...list.map((s, i) => el("span", { role: "listitem" }, el("span", { class: "sw", style: `background:${color(i)}` }), clip(s.name, 40))));
+    if (list.length + extra.length < 2) return;
+    box.append(...list.map((s, i) => el("span", { role: "listitem" },
+      s.swatch === "line"
+        ? el("span", { class: "sw-line", style: `color:${color(i)}` })
+        : el("span", { class: "sw", style: `background:${color(i)}` }),
+      clip(s.name, 40))));
+    for (const item of extra) {
+      box.append(el("span", { role: "listitem" },
+        item.kind === "band" ? el("span", { class: "sw-band" }) : el("span", { class: "sw-line", style: `color:${item.color || "var(--s8)"}` }),
+        clip(item.name, 40)));
+    }
     if (hidden) box.append(el("span", { class: "more" }, `+${hidden} more (see table)`));
+  }
+
+  function refDash(style) {
+    if (style === "solid") return null;
+    if (style === "dotted") return "2 3";
+    return "5 4";
+  }
+
+  function drawRefLines(g, refs, axis, width, yFn) {
+    for (const r of refs || []) {
+      if ((r.axis || "left") !== axis || r.value == null) continue;
+      const py = yFn(r.value);
+      g.append(svg("line", { class: "ref-line", x1: 0, x2: width, y1: py, y2: py, "stroke-dasharray": refDash(r.style) }));
+      if (r.label) {
+        g.append(svg("text", {
+          class: "ref-label",
+          x: axis === "right" ? width - 4 : 4,
+          y: Math.max(10, py - 4),
+          "text-anchor": axis === "right" ? "end" : "start",
+        }, clip(r.label, 36)));
+      }
+    }
   }
 
   // --- the chart forms -----------------------------------------------------------
@@ -214,10 +251,120 @@
     if (allCats.length > cats.length) $("foot").textContent = `Showing the first ${cats.length} of ${allCats.length} categories; the table view has all of them.`;
   }
 
+  function drawBarLine(root, width) {
+    const { cats: allCats, list, hidden } = series();
+    const cats = allCats.slice(0, MAX_BARS);
+    if (list.length < 2) return drawBars(root, width, false);
+    const barSer = list[0], lineSers = list.slice(1);
+    const refs = state.data.chart?.reference_lines || [];
+    legend([{ name: barSer.name, swatch: "bar" }, ...lineSers.map((s) => ({ name: s.name, swatch: "line" }))], hidden);
+
+    const barVals = barSer.values.slice(0, cats.length).filter((v) => v != null);
+    const leftRefVals = refs.filter((r) => (r.axis || "left") === "left").map((r) => r.value);
+    const ticksL = niceTicks(Math.min(0, ...barVals, ...leftRefVals), Math.max(0, ...barVals, ...leftRefVals));
+    const loL = ticksL[0], hiL = ticksL[ticksL.length - 1], spanL = hiL - loL || 1;
+
+    const lineVals = lineSers.flatMap((s) => s.values.slice(0, cats.length)).filter((v) => v != null);
+    const rightRefVals = refs.filter((r) => r.axis === "right").map((r) => r.value);
+    const isPctRight = /%|pct|percent|cum/i.test(lineSers[0].name)
+      && lineVals.every((v) => v >= 0 && v <= 100.5)
+      && rightRefVals.every((v) => v >= 0 && v <= 100.5);
+    const ticksR = isPctRight ? [0, 20, 40, 60, 80, 100] : niceTicks(Math.min(0, ...lineVals, ...rightRefVals), Math.max(0, ...lineVals, ...rightRefVals));
+    const loR = ticksR[0], hiR = ticksR[ticksR.length - 1], spanR = hiR - loR || 1;
+
+    const f = frame(width, 340, { t: 14, r: 52, b: cats.length > 8 ? 64 : 28, l: 52 });
+    const s = svg("svg", { width: f.W, height: f.H, role: "img", "aria-label": state.data.object?.label || "Pareto bar and line chart" });
+    const g = svg("g", { transform: `translate(${f.m.l},${f.m.t})` });
+    s.append(g);
+    const yL = (v) => f.ih - ((v - loL) / spanL) * f.ih;
+    const yR = (v) => f.ih - ((v - loR) / spanR) * f.ih;
+    const fmtR = (v) => (isPctRight ? `${full.format(v)}%` : num(v));
+
+    for (const t of ticksL) {
+      g.append(svg("line", { class: "grid-line", x1: 0, x2: f.iw, y1: yL(t), y2: yL(t) }),
+        svg("text", { x: -6, y: yL(t) + 4, "text-anchor": "end" }, num(t)));
+    }
+    for (const t of ticksR) {
+      g.append(svg("text", { x: f.iw + 6, y: yR(t) + 4, "text-anchor": "start" }, fmtR(t)));
+    }
+    const step = f.iw / Math.max(1, cats.length);
+    const barW = Math.max(2, step * 0.68);
+    const zeroL = yL(Math.max(loL, Math.min(0, hiL)));
+    const xCenter = (ci) => ci * step + step / 2;
+    const every = Math.ceil(cats.length / Math.max(1, Math.floor(f.iw / 28)));
+
+    cats.forEach((c, ci) => {
+      if (ci % every === 0) {
+        if (cats.length > 8) g.append(svg("text", { transform: `translate(${xCenter(ci)},${f.ih + 10}) rotate(-40)`, "text-anchor": "end" }, clip(c, 14)));
+        else g.append(svg("text", { x: xCenter(ci), y: f.ih + 16, "text-anchor": "middle" }, clip(c, Math.max(4, Math.floor(step / 6.5)))));
+      }
+      const v = barSer.values[ci];
+      if (v == null) return;
+      const p = yL(v), top = Math.min(p, zeroL), len = Math.max(1, Math.abs(p - zeroL));
+      const what = {
+        [state.data.chart.category || "category"]: c,
+        [barSer.name]: v,
+        ...Object.fromEntries(lineSers.map((ls) => [ls.name, ls.values[ci]])),
+      };
+      const r = svg("rect", {
+        x: xCenter(ci) - barW / 2, y: top, width: barW, height: len, rx: Math.min(4, barW / 2),
+        fill: color(0), class: `mark${isPicked(what) ? " picked" : state.picked ? " dim" : ""}`,
+      });
+      r.addEventListener("mousemove", (e) => showTip(e, c, [
+        [barSer.name, exact(v), color(0)],
+        ...lineSers.map((ls, li) => [ls.name, isPctRight && ls.values[ci] != null ? `${exact(ls.values[ci])}%` : exact(ls.values[ci]), color(li + 1)]),
+      ]));
+      r.addEventListener("mouseleave", hideTip);
+      r.addEventListener("click", () => pick(what));
+      g.append(r);
+    });
+
+    g.append(svg("line", { class: "axis-line", x1: 0, x2: f.iw, y1: zeroL, y2: zeroL }));
+    drawRefLines(g, refs, "left", f.iw, yL);
+    drawRefLines(g, refs, "right", f.iw, yR);
+
+    lineSers.forEach((ls, li) => {
+      let d = "", pen = false;
+      cats.forEach((_, ci) => {
+        const v = ls.values[ci];
+        if (v == null) { pen = false; return; }
+        d += `${pen ? "L" : "M"}${xCenter(ci)},${yR(v)}`;
+        pen = true;
+      });
+      g.append(svg("path", { d, fill: "none", stroke: color(li + 1), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", "pointer-events": "none" }));
+      if (cats.length <= 40) {
+        cats.forEach((_, ci) => {
+          const v = ls.values[ci];
+          if (v != null) g.append(svg("circle", { cx: xCenter(ci), cy: yR(v), r: 3.2, fill: color(li + 1), stroke: "var(--bg)", "stroke-width": 1.5, "pointer-events": "none" }));
+        });
+      }
+    });
+
+    root.append(s);
+    if (allCats.length > cats.length) $("foot").textContent = `Showing the first ${cats.length} of ${allCats.length} categories; the table view has all of them.`;
+  }
+
   function drawLine(root, width) {
-    const { cats, list, hidden } = series();
-    legend(list, hidden);
-    const vals = list.flatMap((s) => s.values).filter((v) => v != null);
+    const { cats, list: rawList, hidden } = series();
+    const chartSpec = state.data.chart || {};
+    const band = chartSpec.band;
+    const refs = chartSpec.reference_lines || [];
+    const bandCols = band ? new Set([band.lower, band.upper]) : new Set();
+    const list = band && rawList.some((s) => !bandCols.has(s.name))
+      ? rawList.filter((s) => !bandCols.has(s.name))
+      : rawList;
+    const cat = chartSpec.category;
+    const bandLow = band ? cats.map((k) => { const r = state.data.rows.find((x) => (cat ? String(x[cat] ?? "") : "Total") === k); return r ? r[band.lower] : null; }) : null;
+    const bandHigh = band ? cats.map((k) => { const r = state.data.rows.find((x) => (cat ? String(x[cat] ?? "") : "Total") === k); return r ? r[band.upper] : null; }) : null;
+    const extraLegend = band ? [{ kind: "band", name: `${band.lower} – ${band.upper}` }] : [];
+    legend(list, hidden, extraLegend);
+
+    const vals = [
+      ...list.flatMap((s) => s.values),
+      ...(bandLow || []),
+      ...(bandHigh || []),
+      ...refs.filter((r) => (r.axis || "left") === "left").map((r) => r.value),
+    ].filter((v) => v != null);
     const ticks = niceTicks(Math.min(...vals), Math.max(...vals));
     const lo = ticks[0], hi = ticks[ticks.length - 1], span = hi - lo || 1;
     const f = frame(width, 320, { t: 12, r: 16, b: 28, l: 52 });
@@ -230,6 +377,29 @@
     const every = Math.ceil(cats.length / Math.max(1, Math.floor(f.iw / 70)));
     cats.forEach((c, i) => { if (i % every === 0) g.append(svg("text", { x: x(i), y: f.ih + 16, "text-anchor": "middle" }, clip(c, 12))); });
     g.append(svg("line", { class: "axis-line", x1: 0, x2: f.iw, y1: f.ih, y2: f.ih }));
+
+    if (band && bandLow && bandHigh) {
+      let seg = [];
+      const flushBand = () => {
+        if (seg.length < 2) { seg = []; return; }
+        const upperD = seg.map((pt, idx) => `${idx ? "L" : "M"}${pt.x},${pt.yHi}`).join("");
+        const lowerD = seg.map((pt, idx) => `${idx ? "L" : "M"}${pt.x},${pt.yLo}`).join("");
+        const revLower = [...seg].reverse().map((pt) => `L${pt.x},${pt.yLo}`).join("");
+        g.append(svg("path", { d: `${upperD}${revLower}Z`, class: "band-fill" }));
+        g.append(svg("path", { d: upperD, class: "band-edge" }));
+        g.append(svg("path", { d: lowerD, class: "band-edge" }));
+        seg = [];
+      };
+      cats.forEach((_, i) => {
+        const l = bandLow[i], h = bandHigh[i];
+        if (l == null || h == null) { flushBand(); return; }
+        seg.push({ x: x(i), yLo: y(Math.min(l, h)), yHi: y(Math.max(l, h)) });
+      });
+      flushBand();
+    }
+
+    drawRefLines(g, refs, "left", f.iw, y);
+
     list.forEach((ser, si) => {
       let d = "", pen = false;
       ser.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i)},${y(v)}`; pen = true; });
@@ -243,10 +413,19 @@
     hit.addEventListener("mousemove", (e) => {
       const i = nearest(e);
       cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
-      showTip(e, cats[i], list.map((ser, si) => [ser.name, exact(ser.values[i]), list.length > 1 ? color(si) : null]));
+      const tipRows = list.map((ser, si) => [ser.name, exact(ser.values[i]), list.length > 1 || band ? color(si) : null]);
+      if (band && bandLow && bandHigh && (bandLow[i] != null || bandHigh[i] != null)) {
+        tipRows.push(["Band", `${exact(bandLow[i])} – ${exact(bandHigh[i])}`, null]);
+      }
+      showTip(e, cats[i], tipRows);
     });
     hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
-    hit.addEventListener("click", (e) => { const i = nearest(e); pick({ [state.data.chart.category || "x"]: cats[i], values: Object.fromEntries(list.map((s) => [s.name, s.values[i]])) }); });
+    hit.addEventListener("click", (e) => {
+      const i = nearest(e);
+      const picked = { [chartSpec.category || "x"]: cats[i], values: Object.fromEntries(list.map((s) => [s.name, s.values[i]])) };
+      if (band && bandLow && bandHigh) picked.band = { [band.lower]: bandLow[i], [band.upper]: bandHigh[i] };
+      pick(picked);
+    });
     g.append(hit);
     root.append(s);
   }
@@ -351,6 +530,7 @@
     if (kind === "table") return true;
     if (!ms.length) return false;
     if (kind === "scatter") return ms.length >= 2;
+    if (kind === "bar_line") return ms.length >= 2 && Boolean(c?.category);
     if (kind === "pie") return Boolean(c?.category);
     return true;
   }
@@ -368,7 +548,7 @@
     const multi = (d.chart.group || kind === "pie" || kind === "kpi") && measures().length > 1;
     $("measure-box").hidden = !multi;
     const width = Math.max(260, $("chart-wrap").clientWidth - 4);
-    ({ bar: () => drawBars(root, width, false), hbar: () => drawBars(root, width, true), line: () => drawLine(root, width),
+    ({ bar: () => drawBars(root, width, false), hbar: () => drawBars(root, width, true), bar_line: () => drawBarLine(root, width), line: () => drawLine(root, width),
        pie: () => drawPie(root, width), scatter: () => drawScatter(root, width), kpi: () => drawKpi(root), table: () => drawTable(root) }[kind] || (() => drawTable(root)))();
     if (d.truncated) $("foot").textContent = `${$("foot").textContent} Showing ${sas.fmt.int(d.row_count)} of ${sas.fmt.int(d.total_rows)} rows.`.trim();
   }

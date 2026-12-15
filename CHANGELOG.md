@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.25.2] - 2026-12-15
+
+### Added & Changed
+- **Richer interactive `va-chart` MCP App & `show_chart_data` (`helpers/report_chart_helpers.py`, `tools/reports.py`, `ui/views/va-chart.html`):**
+  - Added dual-axis **`bar_line` (Pareto)** chart kind: plots `measures[0]` as left-axis bars and `measures[1+]` as right-axis line(s) (with smart `0%–100%` right-axis formatting for cumulative percentage series), automatic VA Pareto / dual-axis element recognition in `show_report_object`, hover tooltips across both axes, and click-to-context selection.
+  - Added optional **confidence / control band shading** (`band_lower`, `band_upper`) on `line` charts (gap-safe shaded polygon + dashed upper/lower bounds, legend swatch, and band interval in hover tooltip / click context).
+  - Added optional horizontal **`reference_lines`** (up to 6 per chart: `{"value", "label", "style": "dashed|solid|dotted", "axis": "left|right"}`) for control limits (UCL/CL/LCL) and Pareto 80% guides.
+- **Production-lean HTTP startup (`config.py`, `main.py`, `settings_catalog.py`, `.env.sample`):**
+  - Gated Uvicorn's `WatchFiles` auto-reloader behind `MCP_RELOAD` (default `false`), eliminating the duplicate reloader process and double startup initialization inside Kubernetes/Docker containers.
+- **Documentation & Configuration Builder:** Regenerated `examples/config-builder.html` (`MCP_RELOAD` + `v1.25.2`), updated `_docs/HANDOFF.md` with live RAM `v19`/`:v1.25.2` hardened rollout details.
+
 ## [1.25.1] - 2026-12-11
 
 ### Fixed

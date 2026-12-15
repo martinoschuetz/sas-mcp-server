@@ -96,6 +96,10 @@ SETTINGS: tuple[Setting, ...] = (
     # --- HTTP server ---------------------------------------------------------------
     Setting("HOST_PORT", G_HTTP, "int", "8134",
             "The port the server listens on.", modes=(HTTP,), helm="server.port"),
+    Setting("MCP_RELOAD", G_HTTP, "bool", "false",
+            "Watch source files and restart the HTTP server on change. Local development only; leave off in "
+            "containers.",
+            modes=(HTTP,), advanced=True),
     Setting("MCP_BASE_URL", G_HTTP, "url", "",
             "The address clients use to reach this server, such as https://sas-mcp.example.com. "
             "Empty means http://localhost:<port>, which only works on this machine.",
