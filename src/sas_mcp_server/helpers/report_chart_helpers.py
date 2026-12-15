@@ -425,3 +425,118 @@ async def execute_show(
             "Summarise the data in words; do not paste the rows back. open_url opens the report in VA."
         ),
     }
+
+
+# --- inline data (show_chart_data) --------------------------------------------------
+
+#: Most columns an inline chart may carry; the view is a chart, not a data grid.
+INLINE_MAX_COLUMNS = 12
+_INLINE_TEXT_LIMIT = 200
+
+
+def _clip(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = re.sub(r"\s+", " ", str(value)).strip()
+    return text[:_INLINE_TEXT_LIMIT] or None
+
+
+def _inline_error(message: str) -> dict[str, Any]:
+    return {"status": "invalid_request", "message": message}
+
+
+def execute_inline(
+    *,
+    title: str,
+    rows: list[dict[str, Any]],
+    kind: str,
+    measures: list[str] | None = None,
+    category: str | None = None,
+    group: str | None = None,
+    subtitle: str | None = None,
+    source: str | None = None,
+    open_url: str | None = None,
+) -> dict[str, Any]:
+    """Shape data the caller already has like a ``show_report_object`` result,
+    so the ``va-chart`` view draws it. Nothing is read from Viya.
+
+    Columns keep the order category, group, measures, then any other keys in
+    the order they first appear. Measures are parsed to numbers (``None`` when a
+    cell is blank or not a number); every other column is a category.
+    """
+    label = _clip(title)
+    if not label:
+        return _inline_error("title is required.")
+    if kind not in CHART_KINDS:
+        return _inline_error(f"kind must be one of {', '.join(CHART_KINDS)}; got '{kind}'.")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return _inline_error("rows must be a non-empty array of objects.")
+    if len(rows) > MAX_ROWS_LIMIT:
+        return _inline_error(f"rows may hold at most {MAX_ROWS_LIMIT} entries; got {len(rows)}.")
+    measures = [m for m in (measures or []) if isinstance(m, str) and m]
+    if kind != "table" and not measures:
+        return _inline_error(f"kind '{kind}' needs at least one measure.")
+    if kind == "scatter" and len(measures) < 2:
+        return _inline_error("kind 'scatter' needs two measures (x, then y).")
+    if open_url is not None and not re.match(r"^https?://", str(open_url)):
+        return _inline_error("open_url must be an http(s) URL.")
+
+    seen: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in seen:
+                seen.append(str(key))
+    named = [c for c in (category, group, *measures) if c]
+    missing = [c for c in named if c not in seen]
+    if missing:
+        return _inline_error(f"column(s) not in any row: {', '.join(missing)}.")
+    columns = list(dict.fromkeys([*named, *seen]))
+    if len(columns) > INLINE_MAX_COLUMNS:
+        return _inline_error(f"at most {INLINE_MAX_COLUMNS} columns; got {len(columns)}.")
+
+    types = {c: ("measure" if c in measures else "category") for c in columns}
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        record: dict[str, Any] = {}
+        for c in columns:
+            cell = row.get(c)
+            if types[c] == "measure":
+                record[c] = (
+                    cell
+                    if isinstance(cell, int | float) and not isinstance(cell, bool)
+                    else parse_number(None if cell is None else str(cell))
+                )
+            else:
+                record[c] = "" if cell is None else str(cell)
+        records.append(record)
+
+    return {
+        "status": "ok",
+        "report_id": None,
+        "report_name": _clip(source),
+        "object": {
+            "name": None,
+            "label": label,
+            "type": "Table" if kind == "table" else "Graph",
+            "page": _clip(subtitle),
+        },
+        "va_kind": None,
+        "chart": {
+            "kind": kind,
+            "kind_source": "requested",
+            "category": category,
+            "group": group if kind in ("bar", "hbar", "line") else None,
+            "measures": measures,
+            "column_types": types,
+        },
+        "columns": columns,
+        "rows": records,
+        "row_count": len(records),
+        "total_rows": len(records),
+        "truncated": False,
+        "open_url": open_url,
+        "hint": (
+            "The chat shows this as an interactive chart where MCP Apps are supported. "
+            "Summarise the data in words; do not paste the rows back."
+        ),
+    }

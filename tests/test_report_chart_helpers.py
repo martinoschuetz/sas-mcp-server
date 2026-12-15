@@ -266,3 +266,78 @@ async def test_execute_show_export_failure_is_structured():
     out = await rc.execute_show("r1", "ve12", _client(csv_status=500))
     assert out["status"] == "data_failed"
     assert out["http_status"] == 500 and "Open the report in VA" in out["message"]
+
+
+# --- show_chart_data ----------------------------------------------------------------
+
+
+def _inline(**kw):
+    args = {
+        "title": "Claims by part",
+        "kind": "bar",
+        "category": "Part",
+        "measures": ["Claims", "Cost"],
+        "rows": [{"Part": "Pump", "Claims": 12, "Cost": "1,200"}, {"Part": "Valve", "Claims": 7, "Cost": None}],
+    }
+    args.update(kw)
+    return rc.execute_inline(**args)
+
+
+def test_inline_has_the_show_report_object_shape():
+    res = _inline(subtitle="Model A", source="FQA agent", open_url="https://viya.example/x")
+    assert res["status"] == "ok"
+    assert res["object"] == {"name": None, "label": "Claims by part", "type": "Graph", "page": "Model A"}
+    assert res["report_name"] == "FQA agent" and res["open_url"] == "https://viya.example/x"
+    assert res["chart"]["kind"] == "bar" and res["chart"]["category"] == "Part"
+    assert res["chart"]["column_types"] == {"Part": "category", "Claims": "measure", "Cost": "measure"}
+    assert res["columns"] == ["Part", "Claims", "Cost"]
+    assert res["rows"][0] == {"Part": "Pump", "Claims": 12, "Cost": 1200.0}
+    assert res["rows"][1]["Cost"] is None
+    assert res["row_count"] == 2 and res["truncated"] is False
+
+
+def test_inline_orders_named_columns_first_and_keeps_extra_ones_as_categories():
+    res = _inline(rows=[{"Note": "x", "Claims": 1, "Part": "Pump", "Cost": 2}], measures=["Claims"])
+    assert res["columns"] == ["Part", "Claims", "Note", "Cost"]
+    assert res["chart"]["column_types"]["Cost"] == "category"
+
+
+def test_inline_group_only_for_bar_and_line():
+    rows = [{"Month": "2026-01", "Model": "A", "Claims": 3}]
+    assert (
+        _inline(kind="line", category="Month", group="Model", measures=["Claims"], rows=rows)["chart"]["group"]
+        == "Model"
+    )
+    assert (
+        _inline(kind="pie", category="Month", group="Model", measures=["Claims"], rows=rows)["chart"]["group"] is None
+    )
+
+
+def test_inline_table_needs_no_measures():
+    res = _inline(kind="table", measures=None, category=None)
+    assert res["status"] == "ok" and res["object"]["type"] == "Table"
+
+
+@pytest.mark.parametrize(
+    ("kw", "fragment"),
+    [
+        ({"title": "  "}, "title"),
+        ({"kind": "donut"}, "kind must be one of"),
+        ({"rows": []}, "non-empty"),
+        ({"rows": ["a"]}, "non-empty"),
+        ({"measures": None}, "at least one measure"),
+        ({"kind": "scatter", "measures": ["Claims"]}, "two measures"),
+        ({"category": "Dealer"}, "Dealer"),
+        ({"open_url": "javascript:alert(1)"}, "http"),
+        ({"rows": [{f"c{i}": i for i in range(13)}], "category": None, "measures": ["c0"]}, "12 columns"),
+    ],
+)
+def test_inline_refuses_bad_requests(kw, fragment):
+    res = _inline(**kw)
+    assert res["status"] == "invalid_request"
+    assert fragment in res["message"]
+
+
+def test_inline_row_cap():
+    res = _inline(rows=[{"Part": str(i), "Claims": i, "Cost": i} for i in range(rc.MAX_ROWS_LIMIT + 1)])
+    assert res["status"] == "invalid_request"

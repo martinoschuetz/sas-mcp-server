@@ -402,6 +402,55 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
             )
 
     @mcp.tool()
+    async def show_chart_data(
+        title: str,
+        rows: Annotated[list[dict[str, Any]], BeforeValidator(coerce_json_list)],
+        kind: str,
+        measures: Annotated[list[str], BeforeValidator(coerce_str_or_json_list)] | None = None,
+        category: str | None = None,
+        group: str | None = None,
+        subtitle: str | None = None,
+        source: str | None = None,
+        open_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Show data you already have as an interactive chart in the chat, in the same view as ``show_report_object``.
+
+        Use it for results computed outside a VA report: an aggregate from
+        ``query_data``, an analysis summary, a ranking. In hosts that render MCP
+        Apps (SAS RAM chat, Claude, VS Code) the rows are drawn with tooltips, a
+        switch between chart types and a table view, and a clicked mark is
+        passed back as context. Other hosts get the same data as JSON. Nothing
+        is read from or written to Viya.
+
+        Args:
+            title: Chart title.
+            rows: The data, one object per row (at most 5000 rows, 12 columns).
+            kind: bar, hbar, line, pie, scatter, kpi or table.
+            measures: Numeric columns to plot, in order. ``scatter`` takes x, then y.
+                ``table`` may omit them.
+            category: The column along the axis (the slice name for ``pie``).
+            group: A second category column that splits bar, hbar or line series.
+            subtitle: A short line under the title, e.g. the population or unit.
+            source: Where the data comes from, shown beside the title.
+            open_url: An http(s) link offered as "Open in VA".
+
+        Returns the ``show_report_object`` result shape with ``status: "ok"``,
+        or ``invalid_request`` with a message. When summarising, describe the
+        data in words; do not repeat the rows.
+        """
+        return report_chart_helpers.execute_inline(
+            title=title,
+            rows=rows,
+            kind=kind,
+            measures=measures,
+            category=category,
+            group=group,
+            subtitle=subtitle,
+            source=source,
+            open_url=open_url,
+        )
+
+    @mcp.tool()
     async def copy_report(
         report_id: str,
         ctx: Context,
@@ -429,9 +478,7 @@ def register(mcp: FastMCP, get_token: Callable[[Context], Awaitable[str]]) -> No
         if error is not None:
             return error
         async with viya_session("copy_report", ctx) as client:
-            return await report_authoring_helpers.execute_copy(
-                report_id, name, folder, on_conflict, client
-            )
+            return await report_authoring_helpers.execute_copy(report_id, name, folder, on_conflict, client)
 
     @mcp.tool()
     async def delete_report(report_id: str, ctx: Context) -> dict[str, Any]:

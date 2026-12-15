@@ -100,12 +100,13 @@ async def test_composes_with_tier_selection():
         "describe_report_objects",
         "export_report",
         "show_report_object",
+        "show_chart_data",
     }
 
 
 async def test_composes_with_tier_range():
     names = await _register(tiers="0-4", read_only=True)
-    assert len(names) == 30
+    assert len(names) == 31
     assert "list_compute_contexts" in names  # tier 0, read
     assert "execute_sas_code" not in names  # tier 0, write
     assert "list_mas_modules" not in names  # tier 6, not selected

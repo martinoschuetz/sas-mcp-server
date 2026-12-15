@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **`show_chart_data` draws data the caller already has in the `va-chart` view.** It takes a title, rows, a kind and the category, group and measure columns, and returns the `show_report_object` result shape, so an agent can show its own aggregates as interactive VA-style charts instead of images. Nothing is read from or written to Viya. Tier 3, read-only.
 - **`show_report_object` shows a Visual Analytics chart inline in the chat, with a new `va-chart` MCP Apps view.** The tool resolves a report object by label or `ve*` name, reads its aggregated data through the VA CSV export, and returns a chart spec (`kind`, `category`, `group`, `measures`), the rows (capped by `max_rows`, default 300) and a VA deep link. The kind comes from `chart_type` if given, then from the VA element's type fields or default label, and otherwise from the data's shape. The view draws bar, horizontal bar, line, pie, scatter, key-value and table forms with vendored code only (no CDN, empty CSP), in the validated categorical palette for light and dark. It has hover tooltips and a legend, and a clicked mark goes to the model as context. The VA SDK is not embedded: hosts such as SAS RAM frame views with an opaque origin, where the SDK's Viya session sign-in cannot work. Tier 3, read-only.
 
 ## [1.18.0] - 2026-09-28
