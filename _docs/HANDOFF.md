@@ -24,9 +24,10 @@
 - **Upstream `v1.25.1` Merged (`2026-12-11`):**
   - **GitHub Copilot Stdio Handshake Fix (`v1.25.1`, #85/#86, `stdio_server.py`, `tests/test_stdio_server.py`):** Restricts stdio mode to the handshake protocol so `server/discover` returns `-32601` (method not found) instead of locking the connection to 2026-07-28 and rejecting the follow-up `initialize` with `-32022`.
   - **Posit Connect OAuth & Interactive Configuration Builder (`v1.24.0`–`v1.25.0`, #75/#84):** Per-user Connect OAuth token exchange (`posit_connect.py`), self-contained `<MCP path>/config` builder (`config_builder.py`, `settings_catalog.py`, `examples/config-builder.html`) covering all 17 tiers (`266` tools) and fork settings (`AIOT_LAUNCH_KEY_DIM`, `AIOT_LAUNCH_TRANSPOSE`).
-- **Container Registry (`sasram.azurecr.io/sas-mcp-server-msz`):**
-  - All prior tags/manifests purged locally and on `sasram.azurecr.io`; rebuilt and pushed exclusively as **`sasram.azurecr.io/sas-mcp-server-msz:v1.25.1`** (`linux/amd64`).
-  - **Note for SAS RAM Tool Server (`7055470e-3a8d-4a94-906e-4316919f15d7`):** Update container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` tag to **`v1.25.1`** before restarting the `sas-mcp-server-msz` pod on SAS RAM.
+- **Container Registry (`sasram.azurecr.io/sas-mcp-server-msz`) & Live SAS RAM Rollout (`2026-12-15`):**
+  - Exclusive ACR tag: **`sasram.azurecr.io/sas-mcp-server-msz:v1.25.2`** (`linux/amd64`, digest `sha256:d65190d1c96a9055916577a3635282b9b4602c0115a9bbf31e39ae2aba85b46c`; older `:v1.25.1` tag cleaned up via ACR `_tags` API).
+  - **Live SAS RAM Tool Server (`7055470e-3a8d-4a94-906e-4316919f15d7`):** Running container template `8aac8ba3-ecfa-4e0f-9a5b-3a3bdaa78e39` **`v19`** (`:v1.25.2`, `deployment: running`, `ping: true`, `268` synced tools, `14` interactive views), hardened with a 43-char secret `MCP_SIGNING_KEY` (zero JWT warning) and `ALLOW_LOCAL_FILE_UPLOAD=false`.
+  - **Live FQA Agent Wiring (`FQA_msz` Champion `fqa-va2-msz-dev`, `301bcb2e-fa33-4320-a403-ba796de3dbe0`, Template `v76` = `4j.4.1-va-msz`):** Bound `show_chart_data` (`77` tools total alongside `list_reports`, `get_report_outline`, `show_report_object`); live probe (`"Show me the top alerts"`) verified `show_chart_data` invoked with `has_ui: true` (`va-chart` MCP App view) and zero SVG fallback.
 
 ---
 
