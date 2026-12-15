@@ -83,7 +83,7 @@ VIEWS: tuple[View, ...] = (
     View(
         key="va-chart",
         title="VA chart",
-        tools=("show_report_object",),
+        tools=("show_report_object", "show_chart_data"),
     ),
     View(
         key="sas-log",

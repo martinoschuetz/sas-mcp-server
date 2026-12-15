@@ -730,6 +730,21 @@ async def test_report_workflow(integration_mcp_server):
             assert shown["chart"]["kind"] in ("bar", "hbar", "line", "pie", "scatter", "kpi", "table")
             assert shown["columns"] and isinstance(shown["rows"], list)
 
+        # show_chart_data: inline rows in the same result shape, no Viya read.
+        inline = (
+            await client.call_tool(
+                "show_chart_data",
+                {
+                    "title": "Claims by part",
+                    "kind": "bar",
+                    "category": "Part",
+                    "measures": ["Claims"],
+                    "rows": [{"Part": "Pump", "Claims": 12}, {"Part": "Valve", "Claims": 7}],
+                },
+            )
+        ).data
+        assert inline["status"] == "ok" and inline["chart"]["measures"] == ["Claims"], inline
+
 
 async def test_report_authoring_workflow(integration_mcp_server):
     """describe_report_objects → create_report (one atomic build with data
@@ -2551,6 +2566,7 @@ TOOL_COVERAGE = {
     "get_report": "test_report_workflow",
     "export_report": "test_report_workflow",
     "show_report_object": "test_report_workflow",
+    "show_chart_data": "test_report_workflow",
     "describe_report_objects": "test_report_authoring_workflow",
     "create_report": "test_report_authoring_workflow",
     "apply_report_operations": "test_report_authoring_workflow",

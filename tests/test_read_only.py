@@ -100,6 +100,7 @@ async def test_composes_with_tier_selection():
         "describe_report_objects",
         "export_report",
         "show_report_object",
+        "show_chart_data",
         "verify_report_rendering",
         "get_report_xml",
         "server_status",  # every tier selection gets it, and it is read-only
@@ -108,7 +109,7 @@ async def test_composes_with_tier_selection():
 
 async def test_composes_with_tier_range():
     names = await _register(tiers="0-4", read_only=True)
-    assert len(names) == 35
+    assert len(names) == 36
     assert "list_compute_contexts" in names  # tier 0, read
     assert "execute_sas_code" not in names  # tier 0, write
     assert "list_mas_modules" not in names  # tier 6, not selected
